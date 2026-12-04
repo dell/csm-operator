@@ -43,12 +43,13 @@ const (
 )
 
 var (
-	testScenarios []step.Scenario
-	tagsSpecified []string
-	stepRunner    *step.Runner
-	beautify      string
-	moduleTags    = []string{"authorization", "replication", "observability", "authorizationproxyserver", "resiliency", "zoning", "csiaddons"}
-	platformTags  = []string{"powerflex", "powerscale", "powermax", "powerstore", "unity", "cosi"}
+	testScenarios    []step.Scenario
+	tagsSpecified    []string
+	stepRunner       *step.Runner
+	csmImageFixtures step.CSMImageFixtures
+	beautify         string
+	moduleTags       = []string{"authorization", "replication", "observability", "authorizationproxyserver", "resiliency", "zoning", "csiaddons"}
+	platformTags     = []string{"powerflex", "powerscale", "powermax", "powerstore", "unity", "cosi"}
 	// optInTags are module tags that require an explicit --flag to run.
 	// Unlike standard modules (which run when no module filter is given),
 	// scenarios carrying an opt-in tag are skipped unless that tag appears
@@ -68,7 +69,7 @@ var (
 	exclusiveModuleTags = []string{"authorization", "authorizationproxyserver"}
 	// exclusiveTags are opt-in feature tags. A scenario carrying one of these
 	// tags is skipped unless the tag is explicitly included in tagsSpecified.
-	exclusiveTags = []string{"metro-snapshot-restore"}
+	exclusiveTags = []string{"metro-snapshot-restore", "authorizationboundary", "zone-scoped"}
 )
 
 func Contains(slice []string, str string) bool {
@@ -389,10 +390,21 @@ var _ = BeforeSuite(func() {
 	os.Setenv("CSM_VERSION_N1", vInfo.CSMVersion(version.NMinusOne))
 	os.Setenv("CSM_VERSION_N2", vInfo.CSMVersion(version.NMinusTwo))
 
+	isOpenShift := os.Getenv("IS_OPENSHIFT") == "true"
+	By("Generating runtime csm-images ConfigMap fixtures")
+	var fixtureErr error
+	csmImageFixtures, fixtureErr = step.GenerateCSMImageFixtures("testfiles/common-templates", "../../samples", vInfo, isOpenShift)
+	if fixtureErr != nil {
+		framework.Failf("Failed to generate csm-images fixtures: %v", fixtureErr)
+	}
+	step.SetCSMImageBaselineFixturePath(csmImageFixtures.BaselinePath)
+	if fixtureErr := step.ApplyCSMImageFixture(csmImageFixtures.BaselinePath); fixtureErr != nil {
+		framework.Failf("Failed to apply generated csm-images baseline: %v", fixtureErr)
+	}
+
 	// Set authorization host based on cluster type and version
 	// 1.16.x and earlier: use ingress-nginx-controller
 	// 1.17.0 and later: use gateway-nginx
-	isOpenShift := os.Getenv("IS_OPENSHIFT") == "true"
 	authNamespace := os.Getenv("E2E_NS_AUTH")
 	if authNamespace == "" {
 		authNamespace = "e2e-authorization"
@@ -470,7 +482,14 @@ var _ = BeforeSuite(func() {
 
 var _ = AfterSuite(func() {
 	By("Cleaning up generated minimal testfiles")
-	step.CleanupMinimalTestfiles("testfiles/minimal-testfiles")
+	if version.GetInfo() != nil {
+		step.CleanupMinimalTestfiles("testfiles/minimal-testfiles")
+	}
+
+	By("Cleaning up generated csm-images ConfigMap fixtures")
+	if err := step.CleanupCSMImageFixtures(csmImageFixtures); err != nil {
+		By(fmt.Sprintf("WARNING: failed to clean up csm-images fixtures: %v", err))
+	}
 
 	By("Cleaning up generated testfiles from samples")
 	step.CleanupGeneratedTestfiles("testfiles")

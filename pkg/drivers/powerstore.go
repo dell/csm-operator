@@ -76,6 +76,12 @@ const (
 	// CsiPowerstoreNfsAutoSelect -  NFS Auto Select flag
 	CsiPowerstoreNfsAutoSelect = "<X_CSI_POWERSTORE_NFS_AUTO_SELECT>"
 
+	// CsiPowerstoreZoneTopologyKey - zone topology key used for dedicated-system zone provisioning
+	CsiPowerstoreZoneTopologyKey = "<X_CSI_POWERSTORE_ZONE_TOPOLOGY_KEY>"
+
+	// CsiCapacityPollInterval - interval for zone-pool capacity background poll (FR-3 / DEP-A)
+	CsiCapacityPollInterval = "<X_CSI_CAPACITY_POLL_INTERVAL>"
+
 	// CsiStorageCapacityEnabled - Storage capacity flag
 	CsiStorageCapacityEnabled = "<X_CSI_STORAGE_CAPACITY_ENABLED>"
 
@@ -213,6 +219,7 @@ func ModifyPowerstoreCR(yamlString string, cr csmv1.ContainerStorageModule, file
 	powerstoreExternalAccess := ""
 	powerstoreExclusiveAccess := "false"
 	nfsAutoSelect := "false"
+	zoneTopologyKey := "topology.kubernetes.io/zone"
 	storageCapacity := "false"
 	maxVolumesPerNode := ""
 	volumeDisconnectMaxRetries := "5"
@@ -228,6 +235,9 @@ func ModifyPowerstoreCR(yamlString string, cr csmv1.ContainerStorageModule, file
 	csiAddonsReplEnabled := GetDriverCommonEnv(cr, "X_CSI_CSIADDONS_REPLICATION_ENABLED", "false")
 	monitorEnabled := GetDriverCommonEnv(cr, "X_CSI_ALERT_MONITOR_ENABLED", "true")
 	monitorPollInterval := GetDriverCommonEnv(cr, "X_CSI_ALERT_MONITOR_POLL_INTERVAL", "5m")
+	// DEP-A: capacity poll interval for zone-pool background refresh (FR-3).
+	// Default 5m; operators can override via spec.driver.controller.envs.
+	capacityPollInterval := "5m"
 
 	authorizationModuleFound := false
 
@@ -363,6 +373,13 @@ func ModifyPowerstoreCR(yamlString string, cr csmv1.ContainerStorageModule, file
 				if env.Name == "X_CSI_POWERSTORE_NFS_AUTO_SELECT" {
 					nfsAutoSelect = env.Value
 				}
+				if env.Name == "X_CSI_POWERSTORE_ZONE_TOPOLOGY_KEY" {
+					zoneTopologyKey = env.Value
+				}
+				// DEP-A: capacity poll interval for zone-pool background refresh
+				if env.Name == "X_CSI_CAPACITY_POLL_INTERVAL" {
+					capacityPollInterval = env.Value
+				}
 			}
 		}
 
@@ -415,6 +432,8 @@ func ModifyPowerstoreCR(yamlString string, cr csmv1.ContainerStorageModule, file
 		yamlString = strings.ReplaceAll(yamlString, CsiPowerstoreEnableChap, chap)
 		yamlString = strings.ReplaceAll(yamlString, CsiHealthMonitorEnabled, healthMonitorNode)
 		yamlString = strings.ReplaceAll(yamlString, CsiPowerstoreNfsAutoSelect, nfsAutoSelect)
+		yamlString = strings.ReplaceAll(yamlString, CsiPowerstoreZoneTopologyKey, zoneTopologyKey)
+		yamlString = strings.ReplaceAll(yamlString, CsiCapacityPollInterval, capacityPollInterval)
 		yamlString = strings.ReplaceAll(yamlString, CsiPowerstoreMaxVolumesPerNode, maxVolumesPerNode)
 		yamlString = strings.ReplaceAll(yamlString, VolumeDisconnectMaxRetries, volumeDisconnectMaxRetries)
 		yamlString = strings.ReplaceAll(yamlString, VolumeDisconnectRetryInterval, volumeDisconnectRetryInterval)
@@ -470,6 +489,13 @@ func ModifyPowerstoreCR(yamlString string, cr csmv1.ContainerStorageModule, file
 				if env.Name == "X_CSI_POWERSTORE_NFS_AUTO_SELECT" {
 					nfsAutoSelect = env.Value
 				}
+				if env.Name == "X_CSI_POWERSTORE_ZONE_TOPOLOGY_KEY" {
+					zoneTopologyKey = env.Value
+				}
+				// DEP-A: capacity poll interval for zone-pool background refresh
+				if env.Name == "X_CSI_CAPACITY_POLL_INTERVAL" {
+					capacityPollInterval = env.Value
+				}
 				if env.Name == "X_CSI_CSIADDONS_REPLICATION_ENABLED" {
 					csiAddonsReplEnabled = env.Value
 				}
@@ -480,6 +506,8 @@ func ModifyPowerstoreCR(yamlString string, cr csmv1.ContainerStorageModule, file
 		yamlString = strings.ReplaceAll(yamlString, CsiPowerstoreExternalAccess, powerstoreExternalAccess)
 		yamlString = strings.ReplaceAll(yamlString, CsiPowerstoreExclusiveAccess, powerstoreExclusiveAccess)
 		yamlString = strings.ReplaceAll(yamlString, CsiPowerstoreNfsAutoSelect, nfsAutoSelect)
+		yamlString = strings.ReplaceAll(yamlString, CsiPowerstoreZoneTopologyKey, zoneTopologyKey)
+		yamlString = strings.ReplaceAll(yamlString, CsiCapacityPollInterval, capacityPollInterval)
 		yamlString = strings.ReplaceAll(yamlString, CSMNameSpace, cr.Namespace)
 		yamlString = strings.ReplaceAll(yamlString, PowerStoreDebug, debug)
 		yamlString = strings.ReplaceAll(yamlString, PowerStoreAPITimeout, powerstoreAPITimeout)
@@ -508,7 +536,7 @@ func ModifyPowerstoreCR(yamlString string, cr csmv1.ContainerStorageModule, file
 		yamlString = strings.ReplaceAll(yamlString, constants.CsiMetricsArrayCBThreshold, metricsArrayCBThreshold)
 		yamlString = strings.ReplaceAll(yamlString, constants.CsiMetricsArrayCBResetTimeout, metricsArrayCBResetTimeout)
 	case "CSIDriverSpec":
-		if cr.Spec.Driver.CSIDriverSpec != nil && cr.Spec.Driver.CSIDriverSpec.StorageCapacity {
+		if cr.Spec.Driver.CSIDriverSpec != nil && cr.Spec.Driver.CSIDriverSpec.StorageCapacity != nil && *cr.Spec.Driver.CSIDriverSpec.StorageCapacity {
 			storageCapacity = "true"
 		}
 		yamlString = strings.ReplaceAll(yamlString, CsiStorageCapacityEnabled, storageCapacity)

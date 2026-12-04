@@ -45,6 +45,11 @@ const (
 	MetadataPrefix        = "storage.dell.com"
 	configVersionKey      = MetadataPrefix + "/CSMOperatorConfigVersion"
 	preUpgradeSnapshotKey = MetadataPrefix + "/PreUpgradeSnapshot"
+	// PreviouslyAppliedConfigurationKey holds the last successfully applied CR.
+	PreviouslyAppliedConfigurationKey = MetadataPrefix + "/PreviouslyAppliedConfiguration"
+	// UpgradeRollbackEligibleKey records, for the upgrade in progress, whether
+	// automatic rollback is permitted ("true") or not ("false", skip upgrades).
+	UpgradeRollbackEligibleKey = MetadataPrefix + "/UpgradeRollbackEligible"
 )
 
 var checkModuleStatus = map[csmv1.ModuleType]func(context.Context, *csmv1.ContainerStorageModule, ReconcileCSM, *csmv1.ContainerStorageModuleStatus, OperatorConfig) (bool, error){
@@ -463,7 +468,7 @@ func calculateState(ctx context.Context, instance *csmv1.ContainerStorageModule,
 		// stability period elapses, allow Succeeded state even with snapshot present,
 		// so the reconcile loop can clear the snapshot.
 		annotations := instance.GetAnnotations()
-		_, snapshotExists := annotations[preUpgradeSnapshotKey]
+		snapshotExists := HasUpgradeInProgressMarker(annotations)
 		stabilityPeriodElapsed := checkSucceededStabilityPeriod(crKey)
 		if snapshotExists && !stabilityPeriodElapsed {
 			log.Info("PreUpgradeSnapshot exists and stability period not elapsed, keeping state as Pending")

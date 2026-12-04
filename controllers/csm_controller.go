@@ -30,6 +30,7 @@ import (
 	"github.com/dell/csm-operator/pkg/drivers"
 	"github.com/dell/csm-operator/pkg/modules"
 	operatorutils "github.com/dell/csm-operator/pkg/operatorutils"
+	csmversion "github.com/dell/csm-operator/pkg/version"
 	"k8s.io/apimachinery/pkg/runtime"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -105,7 +106,7 @@ const (
 	CSMFinalizerName = "finalizer.dell.emc.com"
 
 	// CSMVersion -
-	CSMVersion = "v1.18.3"
+	CSMVersion = "v1.19.0"
 
 	// RefreshEnvVar - environment variable name for watcher timed refreshes
 	RefreshEnvVar = "REFRESH_INTERVAL_MINUTES"
@@ -116,8 +117,10 @@ var (
 	configVersionKey                = fmt.Sprintf("%s/%s", MetadataPrefix, "CSMOperatorConfigVersion")
 	previouslyAppliedCustomResource = fmt.Sprintf("%s/%s", MetadataPrefix, "PreviouslyAppliedConfiguration")
 	preUpgradeSnapshotKey           = fmt.Sprintf("%s/%s", MetadataPrefix, "PreUpgradeSnapshot")
+	upgradeRollbackEligibleKey      = operatorutils.UpgradeRollbackEligibleKey
 	pendingRechecks                 sync.Map // map[string]*time.Timer — deduplicates status rechecks per CSM
 	lastReconciledState             sync.Map // map[string]CSMStateType — tracks last state the reconciler emitted an event for
+	rollbackWrites                  sync.Map // map[string]rollbackWrite — resourceVersion written by the last rollback, per CR
 
 	// CSMVersionKey -
 	CSMVersionKey = fmt.Sprintf("%s/%s", MetadataPrefix, "CSMVersion")
@@ -137,6 +140,7 @@ var (
 // +kubebuilder:rbac:groups="replication.storage.openshift.io",resources=volumegroupreplications/finalizers;volumegroupreplicationcontents/finalizers,verbs=update
 // +kubebuilder:rbac:groups="csiaddons.openshift.io",resources=csiaddonsnodes,verbs=get;list;watch;create;update;patch
 // +kubebuilder:rbac:groups="",resources=pods;services;services/finalizers;endpoints;persistentvolumeclaims;events;configmaps;secrets;serviceaccounts;roles;ingresses,verbs=*
+// +kubebuilder:rbac:groups="networking.k8s.io",resources=networkpolicies,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups="",resources=nodes,verbs=get;list;watch;create;patch;update
 // +kubebuilder:rbac:groups="",resources=persistentvolumeclaims/status,verbs=update;patch;get
 // +kubebuilder:rbac:groups="",resources=namespaces,verbs=create;update;get;list;watch
@@ -211,6 +215,8 @@ var (
 // +kubebuilder:rbac:groups="gateway.nginx.org",resources=nginxgateways/status;clientsettingspolicies/status;observabilitypolicies/status;upstreamsettingspolicies/status;authenticationfilters/status;proxysettingspolicies/status;ratelimitpolicies/status,verbs=update
 // +kubebuilder:rbac:groups="route.openshift.io",resources=routes/custom-host,verbs=create
 // +kubebuilder:rbac:groups="admissionregistration.k8s.io",resources=validatingwebhookconfigurations;mutatingwebhookconfigurations,verbs=create;get;list;watch;update;delete;patch
+// +kubebuilder:rbac:groups="admissionregistration.k8s.io",resources=validatingadmissionpolicies,verbs=get
+// +kubebuilder:rbac:groups="admissionregistration.k8s.io",resources=validatingadmissionpolicybindings,verbs=list
 // +kubebuilder:rbac:groups="apiregistration.k8s.io",resources=apiservices,verbs=get;list;watch;update;patch
 // +kubebuilder:rbac:groups="apiregistration.k8s.io",resources=customresourcedefinitions,verbs=get;list;watch;update
 // +kubebuilder:rbac:groups="auditregistration.k8s.io",resources=auditsinks,verbs=get;list;watch;update
@@ -328,6 +334,13 @@ func (r *ContainerStorageModuleReconciler) Reconcile(_ context.Context, req ctrl
 	// handlers can update the CR status (e.g., to Failed) between reconcile
 	// loops, making the stored state unreliable for transition detection.
 	crKey := req.Namespace + "/" + req.Name
+
+	// A rollback just rewrote the CR. If the cache still serves the pre-rollback copy,
+	// reconciling it would re-apply the failed upgrade; wait for the cache to catch up.
+	if isStaleAfterRollback(crKey, csm) {
+		log.Infow("Cached CR predates the last rollback write; requeueing", "resourceVersion", csm.ResourceVersion)
+		return reconcile.Result{RequeueAfter: staleReadRequeueDelay}, nil
+	}
 	var previousState csmv1.CSMStateType
 	if v, ok := lastReconciledState.Load(crKey); ok {
 		previousState = v.(csmv1.CSMStateType)
@@ -352,6 +365,24 @@ func (r *ContainerStorageModuleReconciler) Reconcile(_ context.Context, req ctrl
 		IsOpenShift:     r.Config.IsOpenShift,
 		K8sVersion:      r.Config.K8sVersion,
 		ConfigDirectory: r.Config.ConfigDirectory,
+	}
+
+	// Auto-upgrade: when spec.Upgrade is "auto", automatically update
+	// spec.Version to the latest supported version. This triggers the existing
+	// upgrade detection, snapshot, and rollback infrastructure on the next reconcile.
+	// It runs before version resolution and prechecks so that a CR on a release
+	// that is no longer listed in csm-releases.yaml (a skip-upgrade source) can
+	// still be moved to the latest version.
+	if csm.Spec.Upgrade == csmv1.UpgradePolicyAuto && !csm.IsBeingDeleted() {
+		autoUpgraded, autoUpgradeErr := r.handleAutoUpgrade(ctx, csm, *operatorConfig)
+		if autoUpgradeErr != nil {
+			log.Errorw("Auto-upgrade check failed", "error", autoUpgradeErr)
+			r.EventRecorder.Event(csm, corev1.EventTypeWarning, csmv1.EventUpdated,
+				fmt.Sprintf("Auto-upgrade check failed: %s", autoUpgradeErr))
+		} else if autoUpgraded {
+			// CR was updated with new version; requeue to let upgrade detection pick it up
+			return reconcile.Result{Requeue: true}, nil
+		}
 	}
 
 	// Set default value for forceRemoveDriver to true if not specified by the user
@@ -379,6 +410,43 @@ func (r *ContainerStorageModuleReconciler) Reconcile(_ context.Context, req ctrl
 		}
 	}
 
+	// Surface a missing authorization-boundary policy as a Warning Event on the CR, so a
+	// skipped install step (e.g. OLM) is never silent no-protection. Runs before prechecks
+	// so a CR that fails them still carries the warning.
+	if !csm.IsBeingDeleted() {
+		state, policyErr := operatorutils.CheckAuthzBoundaryPolicy(ctx, r.K8sClient)
+		switch state {
+		case operatorutils.AuthzBoundaryPolicyMissing:
+			r.EventRecorder.Event(csm, corev1.EventTypeWarning, csmv1.EventAuthzBoundaryPolicyMissing, operatorutils.AuthzBoundaryPolicyMissingMessage)
+		case operatorutils.AuthzBoundaryPolicyNotEnforced:
+			r.EventRecorder.Event(csm, corev1.EventTypeWarning, csmv1.EventAuthzBoundaryPolicyNotEnforced, operatorutils.AuthzBoundaryPolicyNotEnforcedMessage)
+		case operatorutils.AuthzBoundaryPolicyUnknown:
+			// Advisory only: never an Event (no false alarms) and never blocks reconcile,
+			// but an unverifiable policy must not be invisible.
+			if policyErr != nil {
+				log.Warnw("could not verify authorization-boundary ValidatingAdmissionPolicy presence",
+					"policy", operatorutils.AuthzBoundaryPolicyName, "error", policyErr.Error())
+			}
+		}
+		// On OpenShift the privileged-SCC check lives in a second policy. Skipped when the base
+		// policy is already reported Missing: that message already directs the admin to the
+		// OpenShift file, which installs both.
+		if r.Config.IsOpenShift && state != operatorutils.AuthzBoundaryPolicyMissing {
+			ocpState, ocpErr := operatorutils.CheckAuthzBoundaryOCPPolicy(ctx, r.K8sClient)
+			switch ocpState {
+			case operatorutils.AuthzBoundaryPolicyMissing:
+				r.EventRecorder.Event(csm, corev1.EventTypeWarning, csmv1.EventAuthzBoundaryOCPPolicyMissing, operatorutils.AuthzBoundaryOCPPolicyMissingMessage)
+			case operatorutils.AuthzBoundaryPolicyNotEnforced:
+				r.EventRecorder.Event(csm, corev1.EventTypeWarning, csmv1.EventAuthzBoundaryOCPPolicyNotEnforced, operatorutils.AuthzBoundaryOCPPolicyNotEnforcedMessage)
+			case operatorutils.AuthzBoundaryPolicyUnknown:
+				if ocpErr != nil {
+					log.Warnw("could not verify OpenShift authorization-boundary ValidatingAdmissionPolicy presence",
+						"policy", operatorutils.AuthzBoundaryOCPPolicyName, "error", ocpErr.Error())
+				}
+			}
+		}
+	}
+
 	// perform prechecks
 	err = r.PreChecks(ctx, csm, *operatorConfig)
 	if err != nil {
@@ -388,26 +456,21 @@ func (r *ContainerStorageModuleReconciler) Reconcile(_ context.Context, req ctrl
 		return operatorutils.HandleValidationError(ctx, csm, r, err)
 	}
 
-	// Auto-upgrade: when spec.Upgrade is "auto", automatically update
-	// spec.Version to the latest supported version. This triggers the existing
-	// upgrade detection, snapshot, and rollback infrastructure on the next reconcile.
-	if csm.Spec.Upgrade == csmv1.UpgradePolicyAuto {
-		autoUpgraded, autoUpgradeErr := r.handleAutoUpgrade(ctx, csm, *operatorConfig)
-		if autoUpgradeErr != nil {
-			log.Errorw("Auto-upgrade check failed", "error", autoUpgradeErr)
-			r.EventRecorder.Event(csm, corev1.EventTypeWarning, csmv1.EventUpdated,
-				fmt.Sprintf("Auto-upgrade check failed: %s", autoUpgradeErr))
-		} else if autoUpgraded {
-			// CR was updated with new version; requeue to let upgrade detection pick it up
-			return reconcile.Result{Requeue: true}, nil
-		}
-	}
-
 	// Save pre-upgrade snapshot if version is changing and no snapshot exists.
 	// The snapshot must be persisted to the API server BEFORE setting status to Pending,
 	// because the status change can trigger informer-driven handlers that check for the
 	// snapshot to decide whether to cap status at Pending.
 	upgradeDetected := operatorutils.IsUpgradeInProgress(ctx, csm, *operatorConfig)
+
+	// A downgrade (e.g. the version restored by a rollback) is not an upgrade: never
+	// snapshot it or mark it rollback eligible.
+	if upgradeDetected {
+		if newVersion, verErr := operatorutils.GetVersion(ctx, csm, *operatorConfig); verErr == nil &&
+			isDowngrade(csm.GetAnnotations()[configVersionKey], newVersion) {
+			log.Infow("Version decrease detected; skipping pre-upgrade snapshot", "from", csm.GetAnnotations()[configVersionKey], "to", newVersion)
+			upgradeDetected = false
+		}
+	}
 
 	// Clear the succeeded stability period when an upgrade is detected.
 	// This ensures the CR remains in Pending during the upgrade, rather than
@@ -491,15 +554,31 @@ func (r *ContainerStorageModuleReconciler) Reconcile(_ context.Context, req ctrl
 	}
 
 	if upgradeDetected {
-		snapshotSaved, err := savePreUpgradeSnapshot(ctx, csm)
-		if err != nil {
-			reconcileStatus = "failure"
-			log.Errorw("Failed to save pre-upgrade snapshot", "error", err)
-			r.EventRecorder.Event(csm, corev1.EventTypeWarning, csmv1.EventUpdated, fmt.Sprintf("Failed to save pre-upgrade snapshot: %s", err))
-			return reconcile.Result{}, err
+		// Decide up front whether this upgrade may be rolled back. Only upgrades
+		// whose source is inside the N-2 window are snapshotted and rolled back;
+		// skip upgrades from older releases are fix-forward only.
+		decision, decisionErr := r.evaluateUpgradeDecision(ctx, csm, *operatorConfig)
+		if decisionErr != nil {
+			log.Warnw("Unable to evaluate upgrade policy; treating upgrade as not rollback eligible", "error", decisionErr)
+		}
+		rollbackEligible := decisionErr == nil && decision.RollbackEligible
+		markerSet := setUpgradeRollbackEligible(csm, rollbackEligible)
+
+		snapshotSaved := false
+		if rollbackEligible {
+			var err error
+			snapshotSaved, err = savePreUpgradeSnapshot(ctx, csm)
+			if err != nil {
+				reconcileStatus = "failure"
+				log.Errorw("Failed to save pre-upgrade snapshot", "error", err)
+				r.EventRecorder.Event(csm, corev1.EventTypeWarning, csmv1.EventUpdated, fmt.Sprintf("Failed to save pre-upgrade snapshot: %s", err))
+				return reconcile.Result{}, err
+			}
+		} else if markerSet && decision.SkipUpgrade {
+			r.EventRecorder.Event(csm, corev1.EventTypeNormal, csmv1.EventUpdated, decision.Reason)
 		}
 
-		if snapshotSaved {
+		if snapshotSaved || markerSet {
 			latestCSM := &csmv1.ContainerStorageModule{}
 			err = retry.RetryOnConflict(retry.DefaultRetry, func() error {
 				err := r.GetClient().Get(ctx, t1.NamespacedName{
@@ -509,13 +588,15 @@ func (r *ContainerStorageModuleReconciler) Reconcile(_ context.Context, req ctrl
 				if err != nil {
 					return err
 				}
-				// Copy the snapshot annotation from the local csm to latestCSM
+				// Copy the snapshot and rollback-eligibility annotations from the local csm to latestCSM
 				if annotations := csm.GetAnnotations(); annotations != nil {
-					if snapshot, exists := annotations[preUpgradeSnapshotKey]; exists {
-						if latestCSM.Annotations == nil {
-							latestCSM.Annotations = make(map[string]string)
+					for _, key := range []string{preUpgradeSnapshotKey, upgradeRollbackEligibleKey} {
+						if value, exists := annotations[key]; exists {
+							if latestCSM.Annotations == nil {
+								latestCSM.Annotations = make(map[string]string)
+							}
+							latestCSM.Annotations[key] = value
 						}
-						latestCSM.Annotations[preUpgradeSnapshotKey] = snapshot
 					}
 				}
 
@@ -553,6 +634,10 @@ func (r *ContainerStorageModuleReconciler) Reconcile(_ context.Context, req ctrl
 
 	newStatus := csm.GetCSMStatus()
 
+	// Remember the CR that is actually being synced. The version annotation must describe
+	// this spec: the CR may be modified while the sync runs.
+	syncedCSM := csm.DeepCopy()
+
 	// Update the driver
 	syncErr := r.SyncCSM(ctx, *csm, *operatorConfig, r.Client)
 
@@ -589,7 +674,7 @@ func (r *ContainerStorageModuleReconciler) Reconcile(_ context.Context, req ctrl
 			if err != nil {
 				return err
 			}
-			applyConfigVersionAnnotations(ctx, latestCSM, *operatorConfig)
+			applyConfigVersionAnnotationsFrom(ctx, latestCSM, syncedCSM, *operatorConfig)
 			latestCSM.Status = *newStatus
 			return r.GetClient().Update(ctx, latestCSM)
 		})
@@ -611,7 +696,7 @@ func (r *ContainerStorageModuleReconciler) Reconcile(_ context.Context, req ctrl
 		// can be stale. clearPreUpgradeSnapshot is a no-op when no snapshot exists.
 		if calculatedState == constants.Succeeded {
 			annotations := csm.GetAnnotations()
-			_, snapshotExists := annotations[preUpgradeSnapshotKey]
+			snapshotExists := operatorutils.HasUpgradeInProgressMarker(annotations)
 			if snapshotExists {
 				log.Infoln("Clearing the PreUpgradeSnapshot")
 				if err := r.clearPreUpgradeSnapshot(ctx, csm); err != nil {
@@ -660,16 +745,7 @@ func (r *ContainerStorageModuleReconciler) Reconcile(_ context.Context, req ctrl
 			if previousState != constants.Failed {
 				r.EventRecorder.Eventf(csm, corev1.EventTypeWarning, csmv1.EventUpdated, "install/update storage component: %s failed", csm.Name)
 			}
-			annotations := csm.GetAnnotations()
-			if _, hasSnapshot := annotations[preUpgradeSnapshotKey]; hasSnapshot {
-				r.EventRecorder.Eventf(csm, corev1.EventTypeNormal, csmv1.EventUpdated,
-					"Upgrade failed, starting automatic rollback for %s", csm.Name)
-				rollbackErr := r.attemptRollback(ctx, csm, *operatorConfig)
-				if rollbackErr != nil {
-					log.Errorw("Rollback failed", "error", rollbackErr)
-					r.EventRecorder.Event(csm, corev1.EventTypeWarning, csmv1.EventUpdated, fmt.Sprintf("Rollback failed: %s", rollbackErr))
-				}
-			}
+			r.handleUpgradeFailure(ctx, csm, *operatorConfig, previousState != constants.Failed)
 			return statusRequeue, nil
 		}
 
@@ -684,16 +760,7 @@ func (r *ContainerStorageModuleReconciler) Reconcile(_ context.Context, req ctrl
 		if previousState != constants.Failed {
 			r.EventRecorder.Eventf(csm, corev1.EventTypeWarning, csmv1.EventUpdated, "install/update storage component: %s failed", csm.Name)
 		}
-		annotations := csm.GetAnnotations()
-		if _, hasSnapshot := annotations[preUpgradeSnapshotKey]; hasSnapshot {
-			r.EventRecorder.Eventf(csm, corev1.EventTypeNormal, csmv1.EventUpdated,
-				"Upgrade failed, starting automatic rollback for %s", csm.Name)
-			rollbackErr := r.attemptRollback(ctx, csm, *operatorConfig)
-			if rollbackErr != nil {
-				log.Errorw("Rollback failed", "error", rollbackErr)
-				r.EventRecorder.Event(csm, corev1.EventTypeWarning, csmv1.EventUpdated, fmt.Sprintf("Rollback failed: %s", rollbackErr))
-			}
-		}
+		r.handleUpgradeFailure(ctx, csm, *operatorConfig, previousState != constants.Failed)
 	}
 
 	// Failed deployment — syncErr is guaranteed non-nil here (the syncErr==nil branch returns above)
@@ -783,7 +850,7 @@ func (r *ContainerStorageModuleReconciler) handleDeploymentUpdate(oldObj interfa
 		// to prevent false positive Succeeded state during rolling updates.
 		if newStatus.State == constants.Succeeded {
 			annotations := csm.GetAnnotations()
-			_, snapshotExists := annotations[preUpgradeSnapshotKey]
+			snapshotExists := operatorutils.HasUpgradeInProgressMarker(annotations)
 			if snapshotExists {
 				log.Infoln("Setting status (deployment) to Pending due to PreUpgradeSnapshot")
 				newStatus.State = constants.Pending
@@ -842,7 +909,7 @@ func (r *ContainerStorageModuleReconciler) handlePodsUpdate(_ interface{}, obj i
 		// to prevent false positive Succeeded state during rolling updates.
 		if newStatus.State == constants.Succeeded {
 			annotations := csm.GetAnnotations()
-			_, snapshotExists := annotations[preUpgradeSnapshotKey]
+			snapshotExists := operatorutils.HasUpgradeInProgressMarker(annotations)
 			if snapshotExists {
 				log.Infoln("Setting status (pods) to Pending due to PreUpgradeSnapshot")
 				newStatus.State = constants.Pending
@@ -902,7 +969,7 @@ func (r *ContainerStorageModuleReconciler) handleDaemonsetUpdate(oldObj interfac
 		// to prevent false positive Succeeded state during rolling updates.
 		if newStatus.State == constants.Succeeded {
 			annotations := csm.GetAnnotations()
-			_, snapshotExists := annotations[preUpgradeSnapshotKey]
+			snapshotExists := operatorutils.HasUpgradeInProgressMarker(annotations)
 			if snapshotExists {
 				log.Infoln("Setting status (daemonset) to Pending due to PreUpgradeSnapshot")
 				newStatus.State = constants.Pending
@@ -1175,10 +1242,69 @@ func (r *ContainerStorageModuleReconciler) oldStandAloneModuleCleanup(ctx contex
 	return r.savePreviouslyAppliedConfig(ctx, newCR)
 }
 
-// savePreviouslyAppliedConfig persists the current CR spec as the
-// previouslyAppliedCustomResource annotation. This annotation is read by
-// savePreUpgradeSnapshot to build a rollback snapshot before upgrades.
-func (r *ContainerStorageModuleReconciler) savePreviouslyAppliedConfig(ctx context.Context, cr *csmv1.ContainerStorageModule) error {
+// staleReadRequeueDelay is how long to wait before re-reading a CR whose cached copy
+// predates the last rollback write. staleReadMaxAge bounds how long that check applies.
+const (
+	staleReadRequeueDelay = 500 * time.Millisecond
+	staleReadMaxAge       = 30 * time.Second
+)
+
+type rollbackWrite struct {
+	resourceVersion uint64
+	at              time.Time
+}
+
+// recordRollbackWrite remembers the resourceVersion written by a rollback so a
+// reconcile that reads an older cached copy of the CR can be detected and skipped.
+// Non-numeric resourceVersions are ignored (they are opaque and cannot be ordered).
+func recordRollbackWrite(crKey, resourceVersion string) {
+	rv, err := strconv.ParseUint(resourceVersion, 10, 64)
+	if err != nil {
+		return
+	}
+	rollbackWrites.Store(crKey, rollbackWrite{resourceVersion: rv, at: time.Now()})
+}
+
+// isStaleAfterRollback reports whether csm was read from a cache that has not yet
+// observed the last rollback write. The record is dropped once the cache catches up
+// or it ages out.
+func isStaleAfterRollback(crKey string, csm *csmv1.ContainerStorageModule) bool {
+	v, ok := rollbackWrites.Load(crKey)
+	if !ok {
+		return false
+	}
+	w := v.(rollbackWrite)
+	rv, err := strconv.ParseUint(csm.ResourceVersion, 10, 64)
+	if err != nil || rv >= w.resourceVersion || time.Since(w.at) > staleReadMaxAge {
+		rollbackWrites.Delete(crKey)
+		return false
+	}
+	return true
+}
+
+// isDowngrade reports whether newVersion is lower than oldVersion. Versions that
+// cannot be parsed are never treated as downgrades.
+func isDowngrade(oldVersion, newVersion string) bool {
+	oldV, err := csmversion.ParseSemver(oldVersion)
+	if err != nil {
+		return false
+	}
+	newV, err := csmversion.ParseSemver(newVersion)
+	if err != nil {
+		return false
+	}
+	if oldV.Major != newV.Major {
+		return newV.Major < oldV.Major
+	}
+	if oldV.Minor != newV.Minor {
+		return newV.Minor < oldV.Minor
+	}
+	return newV.Patch < oldV.Patch
+}
+
+// marshalPreviouslyApplied serializes cr in the form stored in the
+// previouslyAppliedCustomResource annotation.
+func marshalPreviouslyApplied(cr *csmv1.ContainerStorageModule) (string, error) {
 	copyCR := cr.DeepCopy()
 	delete(copyCR.Annotations, previouslyAppliedCustomResource)
 	delete(copyCR.Annotations, "kubectl.kubernetes.io/last-applied-configuration")
@@ -1186,9 +1312,19 @@ func (r *ContainerStorageModuleReconciler) savePreviouslyAppliedConfig(ctx conte
 	copyCR.Status = csmv1.ContainerStorageModuleStatus{}
 	out, err := json.Marshal(copyCR)
 	if err != nil {
-		return fmt.Errorf("error marshalling CR to annotation: %v", err)
+		return "", fmt.Errorf("error marshalling CR to annotation: %v", err)
 	}
-	annotationValue := string(out)
+	return string(out), nil
+}
+
+// savePreviouslyAppliedConfig persists the current CR spec as the
+// previouslyAppliedCustomResource annotation. This annotation is read by
+// savePreUpgradeSnapshot to build a rollback snapshot before upgrades.
+func (r *ContainerStorageModuleReconciler) savePreviouslyAppliedConfig(ctx context.Context, cr *csmv1.ContainerStorageModule) error {
+	annotationValue, err := marshalPreviouslyApplied(cr)
+	if err != nil {
+		return err
+	}
 
 	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
 		latestCSM := &csmv1.ContainerStorageModule{}
@@ -1919,23 +2055,8 @@ func (r *ContainerStorageModuleReconciler) reconcileAuthorization(ctx context.Co
 	} else {
 		if isV25OrLater && (gatewayComponentEnabled || nginxComponentEnabled) {
 			log.Infow("Reconcile authorization Gateway API Controller")
-
-			// When upgrading from v2.4.0 to v2.5.0, explicitly delete old NGINX Ingress Controller
-			// before deploying Gateway API controller
-			if !isDeleting {
-				log.Infow("Cleaning up old NGINX Ingress Controller before Gateway API deployment")
-				if err := modules.NginxIngressControllerCleanup(ctx, op, cr, ctrlClient); err != nil {
-					log.Warnw("Failed to cleanup old NGINX Ingress Controller (may not exist)", "error", err)
-				}
-			}
-
 			if err := modules.GatewayController(ctx, isDeleting, op, cr, ctrlClient); err != nil {
 				return fmt.Errorf("unable to reconcile gateway API controller for authorization: %v", err)
-			}
-		} else if nginxComponentEnabled {
-			log.Infow("Reconcile authorization NGINX Ingress Controller")
-			if err := modules.NginxIngressController(ctx, isDeleting, op, cr, ctrlClient); err != nil {
-				return fmt.Errorf("unable to reconcile nginx ingress controller for authorization: %v", err)
 			}
 		}
 	}
@@ -3141,6 +3262,37 @@ func (r *ContainerStorageModuleReconciler) removeModule(ctx context.Context, ins
 // PreChecks - validate input values
 func (r *ContainerStorageModuleReconciler) PreChecks(ctx context.Context, cr *csmv1.ContainerStorageModule, operatorConfig operatorutils.OperatorConfig) error {
 	log := logger.GetLogger(ctx)
+
+	// Validate customRegistry and all user-supplied image overrides against the
+	// operator-managed image allowlist. This runs first and unconditionally so
+	// that no later check or early return can skip it. It prevents arbitrary
+	// image injection through the configVersion path and custom registry abuse
+	// through the spec.version path.
+	if err := operatorutils.ValidateCustomRegistry(ctx, cr.Spec.CustomRegistry); err != nil {
+		return fmt.Errorf("failed custom registry validation: %w", err)
+	}
+	allowlist, loadErr := operatorutils.LoadImageAllowlist(ctx, r.GetClient(), operatorutils.GetOperatorNamespace())
+	if loadErr != nil {
+		return fmt.Errorf("failed to load image allowlist: %w", loadErr)
+	}
+	if validateErr := operatorutils.ValidateImageOverrides(ctx, cr, allowlist); validateErr != nil {
+		return fmt.Errorf("failed image allowlist validation: %v", validateErr)
+	}
+
+	// When spec.version is set, resolve images from the operator-managed
+	// csm-images ConfigMap and validate those images against the same
+	// allowlist. This ensures that operator-configured image mappings cannot
+	// bypass the registry allowlist enforced on CR-supplied images.
+	if cr.Spec.Version != "" {
+		matched, err := operatorutils.ResolveVersionFromConfigMap(ctx, r.GetClient(), cr)
+		if err != nil {
+			return fmt.Errorf("failed to resolve version from csm-images ConfigMap: %v", err)
+		}
+		if err := operatorutils.ValidateVersionSpecImages(ctx, matched, allowlist); err != nil {
+			return err
+		}
+	}
+
 	// Check drivers
 	switch cr.Spec.Driver.CSIDriverType {
 	case csmv1.PowerScale:
@@ -3149,6 +3301,11 @@ func (r *ContainerStorageModuleReconciler) PreChecks(ctx context.Context, cr *cs
 			return fmt.Errorf("failed powerscale validation: %v", err)
 		}
 	case csmv1.PowerFlex:
+		if !cr.IsBeingDeleted() {
+			if err := drivers.ValidateNVMeCLIPath(*cr); err != nil {
+				return fmt.Errorf("failed NVMe CLI path validation: %v", err)
+			}
+		}
 		err := drivers.PrecheckPowerFlex(ctx, cr, operatorConfig, r.GetClient())
 		if err != nil {
 			return fmt.Errorf("failed powerflex validation: %v", err)
@@ -3188,43 +3345,16 @@ func (r *ContainerStorageModuleReconciler) PreChecks(ctx context.Context, cr *cs
 		return fmt.Errorf("unsupported driver type %s", cr.Spec.Driver.CSIDriverType)
 	}
 
-	upgradeValid, err := r.checkUpgrade(ctx, cr, operatorConfig)
-	if err != nil {
-		return fmt.Errorf("failed upgrade check: %v", err)
-	} else if !upgradeValid {
-		log.Infof("upgrade is not valid")
-		return nil
-	}
-
-	// Check if valid custom registry is mentioned
-	err = operatorutils.ValidateCustomRegistry(ctx, cr.Spec.CustomRegistry)
-	if err != nil {
-		return fmt.Errorf("failed custom registry validation: %v", err)
-	}
-
-	// Validate all user-supplied image overrides and customRegistry against
-	// the operator-managed image allowlist. This prevents arbitrary image
-	// injection through the configVersion path and custom registry abuse
-	// through the spec.version path.
-	allowlist, loadErr := operatorutils.LoadImageAllowlist(ctx, r.GetClient(), operatorutils.GetOperatorNamespace())
-	if loadErr != nil {
-		return fmt.Errorf("failed to load image allowlist: %v", loadErr)
-	}
-	if validateErr := operatorutils.ValidateImageOverrides(ctx, cr, allowlist); validateErr != nil {
-		return fmt.Errorf("failed image allowlist validation: %v", validateErr)
-	}
-
-	// When spec.version is set, resolve images from the operator-managed
-	// csm-images ConfigMap and validate those images against the same
-	// allowlist. This ensures that operator-configured image mappings cannot
-	// bypass the registry allowlist enforced on CR-supplied images.
-	if cr.Spec.Version != "" {
-		matched, err := operatorutils.ResolveVersionFromConfigMap(ctx, r.GetClient(), cr)
-		if err != nil {
-			return fmt.Errorf("failed to resolve version from csm-images ConfigMap: %v", err)
-		}
-		if err := operatorutils.ValidateVersionSpecImages(ctx, matched, allowlist); err != nil {
-			return err
+	// The upgrade policy only applies to a CR that is being applied. Skipping it for
+	// a CR being deleted lets a CR rejected by the policy have its finalizer removed;
+	// every other precheck, including the owner reference check, still runs.
+	if !cr.IsBeingDeleted() {
+		upgradeValid, upgradeErr := r.checkUpgrade(ctx, cr, operatorConfig)
+		if upgradeErr != nil {
+			return fmt.Errorf("failed upgrade check: %v", upgradeErr)
+		} else if !upgradeValid {
+			log.Infof("upgrade is not valid")
+			return fmt.Errorf("upgrade is not valid")
 		}
 	}
 
@@ -3302,23 +3432,38 @@ func (r *ContainerStorageModuleReconciler) PreChecks(ctx context.Context, cr *cs
 
 // Check for upgrade/if upgrade is appropriate
 func (r *ContainerStorageModuleReconciler) checkUpgrade(ctx context.Context, cr *csmv1.ContainerStorageModule, operatorConfig operatorutils.OperatorConfig) (bool, error) {
+	decision, err := r.evaluateUpgradeDecision(ctx, cr, operatorConfig)
+	return decision.Allowed, err
+}
+
+// evaluateUpgradeDecision applies the upgrade policy to the CR. The source
+// config version comes from the persisted annotation and the source CSM version
+// from the previously applied configuration. A fresh install, or a CR whose
+// version is unchanged, is allowed. operatorutils.EvaluateUpgrade rejects sources
+// older than the skip-upgrade floor and marks sources outside the N-2 window as
+// skip upgrades that are not rollback eligible.
+func (r *ContainerStorageModuleReconciler) evaluateUpgradeDecision(ctx context.Context, cr *csmv1.ContainerStorageModule, operatorConfig operatorutils.OperatorConfig) (operatorutils.UpgradeDecision, error) {
 	log := logger.GetLogger(ctx)
 	newVersion := ""
 
-	// If it is an upgrade/downgrade, check to see if we meet the minimum version
-	// using operatorutils.IsValidUpgrade, which resolves minUpgradeFrom from
-	// operatorconfig/common/csm-releases.yaml. If the upgrade path is not valid fail.
-	// Existing version
+	// If it is an upgrade/downgrade, check the upgrade policy and, for sources
+	// inside the N-2 window, the minUpgradeFrom path in
+	// operatorconfig/common/csm-releases.yaml (via operatorutils.IsValidUpgrade).
 	annotations := cr.GetAnnotations()
 	oldVersion, configVersionExists := annotations[configVersionKey]
+	sourceCSMVersion := operatorutils.GetPreviouslyAppliedVersion(cr)
 	// If annotation exists, we are doing an upgrade or modify
 	if configVersionExists {
-		if cr.HasModule(csmv1.AuthorizationServer) {
+		if decision, resumed := resumeAcceptedSkipUpgrade(cr); resumed {
+			log.Infow("resuming previously accepted skip upgrade", "version", cr.Spec.Version)
+			return decision, nil
+		}
+		if cr.Spec.Driver.CSIDriverType == "" && cr.HasModule(csmv1.AuthorizationServer) {
 			// if spec.version is set in the CR (CSM v1.16.0 or later), use that
 			if cr.Spec.Version != "" {
 				ver, err := operatorutils.GetVersion(ctx, cr, operatorConfig)
 				if err != nil {
-					return false, err
+					return operatorutils.UpgradeDecision{}, err
 				}
 				newVersion = ver
 			} else if cr.GetModule(csmv1.AuthorizationServer).ConfigVersion != "" {
@@ -3327,10 +3472,12 @@ func (r *ContainerStorageModuleReconciler) checkUpgrade(ctx context.Context, cr 
 
 			if strings.HasPrefix(oldVersion, "v1.") && strings.HasPrefix(newVersion, "v2.") ||
 				strings.HasPrefix(oldVersion, "v2.") && strings.HasPrefix(newVersion, "v1.") {
-				log.Error("Cannot switch between Authorization v1 and v2")
-				return false, nil
+				reason := fmt.Sprintf("switching the Authorization proxy server from %s to %s is not supported; "+
+					"moving between Authorization v1 and v2 requires a migration outside the operator", oldVersion, newVersion)
+				log.Error(reason)
+				return operatorutils.UpgradeDecision{Reason: reason}, errors.New(reason)
 			}
-			return operatorutils.IsValidUpgrade(ctx, oldVersion, newVersion, csmv1.Authorization, operatorConfig)
+			return operatorutils.EvaluateUpgrade(ctx, sourceCSMVersion, oldVersion, newVersion, csmv1.Authorization, operatorConfig)
 		}
 		driverType := cr.Spec.Driver.CSIDriverType
 		if driverType == csmv1.PowerScale {
@@ -3339,13 +3486,79 @@ func (r *ContainerStorageModuleReconciler) checkUpgrade(ctx context.Context, cr 
 		}
 		newVersion, err := operatorutils.GetVersion(ctx, cr, operatorConfig)
 		if err != nil {
-			return false, err
+			return operatorutils.UpgradeDecision{}, err
 		}
-		return operatorutils.IsValidUpgrade(ctx, oldVersion, newVersion, driverType, operatorConfig)
+		return operatorutils.EvaluateUpgrade(ctx, sourceCSMVersion, oldVersion, newVersion, driverType, operatorConfig)
 
 	}
 	log.Infow("proceeding with fresh driver install")
-	return true, nil
+	return operatorutils.UpgradeDecision{Allowed: true}, nil
+}
+
+// resumeAcceptedSkipUpgrade recognizes the retry of a skip upgrade that was already
+// accepted. SyncCSM rewrites the previously applied configuration to the target version
+// before the config version annotation advances, so a retry after a partial sync would
+// read the target as its own source and be classified as an in-window upgrade from a
+// config version below minUpgradeFrom. The retry is resumed only when the not-eligible
+// marker written at acceptance exists and the previously applied version equals
+// spec.version, which shows the sync already ran for this exact target. Anything else
+// is evaluated against the policy again.
+func resumeAcceptedSkipUpgrade(cr *csmv1.ContainerStorageModule) (operatorutils.UpgradeDecision, bool) {
+	if cr.GetAnnotations()[upgradeRollbackEligibleKey] != "false" || cr.Spec.Version == "" ||
+		operatorutils.GetPreviouslyAppliedVersion(cr) != cr.Spec.Version {
+		return operatorutils.UpgradeDecision{}, false
+	}
+	return operatorutils.UpgradeDecision{
+		Allowed:     true,
+		SkipUpgrade: true,
+		Reason:      fmt.Sprintf("resuming skip upgrade to %s; automatic rollback is not available", cr.Spec.Version),
+	}, true
+}
+
+// setUpgradeRollbackEligible records on cr whether the upgrade being started may
+// be rolled back. It never overwrites an existing marker, so the decision made
+// when the upgrade began is kept for its whole lifetime. Returns true when the
+// marker was set.
+func setUpgradeRollbackEligible(cr *csmv1.ContainerStorageModule, eligible bool) bool {
+	annotations := cr.GetAnnotations()
+	if annotations == nil {
+		annotations = make(map[string]string)
+	}
+	if _, exists := annotations[upgradeRollbackEligibleKey]; exists {
+		return false
+	}
+	annotations[upgradeRollbackEligibleKey] = strconv.FormatBool(eligible)
+	cr.SetAnnotations(annotations)
+	return true
+}
+
+// handleUpgradeFailure runs when a CR enters or remains in the Failed state. It
+// rolls back only when the upgrade was explicitly marked rollback eligible and a
+// pre-upgrade snapshot exists. A skip upgrade (marked not eligible) is
+// fix-forward only: the user must correct the problem and retry, because the
+// previous version may no longer be supported by this operator.
+func (r *ContainerStorageModuleReconciler) handleUpgradeFailure(ctx context.Context, csm *csmv1.ContainerStorageModule, operatorConfig operatorutils.OperatorConfig, firstFailure bool) {
+	log := logger.GetLogger(ctx)
+
+	annotations := csm.GetAnnotations()
+	eligible := annotations[upgradeRollbackEligibleKey]
+	_, hasSnapshot := annotations[preUpgradeSnapshotKey]
+
+	switch {
+	case eligible == "true" && hasSnapshot:
+		r.EventRecorder.Eventf(csm, corev1.EventTypeNormal, csmv1.EventUpdated,
+			"Upgrade failed, starting automatic rollback for %s", csm.Name)
+		if rollbackErr := r.attemptRollback(ctx, csm, operatorConfig); rollbackErr != nil {
+			log.Errorw("Rollback failed", "error", rollbackErr)
+			r.EventRecorder.Event(csm, corev1.EventTypeWarning, csmv1.EventUpdated, fmt.Sprintf("Rollback failed: %s", rollbackErr))
+		}
+	case eligible == "false" && firstFailure:
+		r.EventRecorder.Eventf(csm, corev1.EventTypeWarning, csmv1.EventUpdated,
+			"Upgrade of %s failed. Automatic rollback is not available for skip upgrades; correct the problem in the new CR/configuration and retry", csm.Name)
+	case eligible == "" && hasSnapshot && firstFailure:
+		r.EventRecorder.Eventf(csm, corev1.EventTypeWarning, csmv1.EventUpdated,
+			"Upgrade of %s failed. Automatic rollback was not attempted because no rollback eligibility is recorded for this upgrade; correct the problem in the CR/configuration and retry", csm.Name)
+	}
 }
 
 // savePreUpgradeSnapshot saves the pre-upgrade CR spec as a JSON annotation before an upgrade is applied.
@@ -3389,8 +3602,8 @@ func savePreUpgradeSnapshot(ctx context.Context, cr *csmv1.ContainerStorageModul
 	return true, nil
 }
 
-// clearPreUpgradeSnapshot removes the pre-upgrade snapshot annotation after a successful upgrade.
-// It is safe to call when no snapshot exists (no-op). Uses retry-on-conflict for safe Update.
+// clearPreUpgradeSnapshot removes the pre-upgrade snapshot and rollback-eligibility annotations
+// after a successful upgrade. It is safe to call when neither exists (no-op). Uses retry-on-conflict for safe Update.
 // If all retries are exhausted (e.g., concurrent Status().Update() from informer handlers
 // keeps changing resourceVersion), the caller requeues the reconcile to retry later.
 func (r *ContainerStorageModuleReconciler) clearPreUpgradeSnapshot(ctx context.Context, cr *csmv1.ContainerStorageModule) error {
@@ -3406,14 +3619,12 @@ func (r *ContainerStorageModuleReconciler) clearPreUpgradeSnapshot(ctx context.C
 		}
 
 		annotations := latestCSM.GetAnnotations()
-		if annotations == nil {
-			return nil
-		}
-		if _, exists := annotations[preUpgradeSnapshotKey]; !exists {
+		if !operatorutils.HasUpgradeInProgressMarker(annotations) {
 			return nil
 		}
 
 		delete(annotations, preUpgradeSnapshotKey)
+		delete(annotations, upgradeRollbackEligibleKey)
 		latestCSM.SetAnnotations(annotations)
 		if err := r.GetClient().Update(ctx, latestCSM); err != nil {
 			return err
@@ -3444,7 +3655,7 @@ func validateRollbackPath(ctx context.Context, cr *csmv1.ContainerStorageModule,
 	var isValid bool
 	var err error
 
-	if cr.HasModule(csmv1.AuthorizationServer) {
+	if cr.Spec.Driver.CSIDriverType == "" && cr.HasModule(csmv1.AuthorizationServer) {
 		// Authorization upgrade-path lives under moduleconfig/authorization/,
 		// so validate with ModuleType (same as the normal upgrade path).
 		isValid, err = operatorutils.IsValidUpgrade(ctx, currentVersion, snapshotVersion, csmv1.Authorization, operatorConfig)
@@ -3498,6 +3709,7 @@ func (r *ContainerStorageModuleReconciler) attemptRollback(ctx context.Context, 
 	// Restore CR spec from snapshot using retry on conflict to handle stale resource version
 	log.Infof("Initiating rollback from %s to %s for %s", currentVersion, snapshotVersion, cr.GetName())
 	var rollbackErr error
+	var restoredCSM *csmv1.ContainerStorageModule
 	err = retry.RetryOnConflict(retry.DefaultRetry, func() error {
 		latestCSM := &csmv1.ContainerStorageModule{}
 		err := r.GetClient().Get(ctx, t1.NamespacedName{
@@ -3522,12 +3734,25 @@ func (r *ContainerStorageModuleReconciler) attemptRollback(ctx context.Context, 
 		latestCSM.Spec = snapshotSpec
 		// Delete snapshot annotation so the status cap logic stops forcing Pending
 		delete(latestAnnotations, preUpgradeSnapshotKey)
+		delete(latestAnnotations, upgradeRollbackEligibleKey)
 		// Update configVersionKey to the rollback target so the next reconcile
 		// doesn't see a version mismatch and treat the rollback as a new upgrade
 		latestAnnotations[configVersionKey] = snapshotVersion
+
+		// Reset PreviouslyAppliedConfiguration to the restored spec so it no longer
+		// describes the failed upgrade.
+		if applied, marshalErr := marshalPreviouslyApplied(latestCSM); marshalErr == nil {
+			latestAnnotations[previouslyAppliedCustomResource] = applied
+		} else {
+			log.Warnw("Unable to reset previously applied configuration after rollback", "error", marshalErr)
+		}
 		latestCSM.SetAnnotations(latestAnnotations)
 
-		return r.GetClient().Update(ctx, latestCSM)
+		if err := r.GetClient().Update(ctx, latestCSM); err != nil {
+			return err
+		}
+		restoredCSM = latestCSM
+		return nil
 	})
 	if rollbackErr != nil {
 		return rollbackErr
@@ -3535,6 +3760,18 @@ func (r *ContainerStorageModuleReconciler) attemptRollback(ctx context.Context, 
 	if err != nil {
 		return fmt.Errorf("rollback failed: unable to update CR: %w", err)
 	}
+
+	// Reset failure/grace tracking so a lagging reconcile or status handler does not
+	// see the stale Failed state and trigger another rollback.
+	crKey := cr.Namespace + "/" + cr.Name
+	operatorutils.ClearFailureGracePeriod(crKey)
+	operatorutils.ClearSucceededStabilityPeriod(crKey)
+	lastReconciledState.Store(crKey, constants.Pending)
+	restoredCSM.Status.State = constants.Pending
+	if statusErr := r.GetClient().Status().Update(ctx, restoredCSM); statusErr != nil {
+		log.Warnw("Failed to reset CR status to Pending after rollback", "error", statusErr)
+	}
+	recordRollbackWrite(crKey, restoredCSM.ResourceVersion)
 
 	r.EventRecorder.Eventf(cr, corev1.EventTypeNormal, csmv1.EventUpdated,
 		"Rollback initiated: restoring to version %s", snapshotVersion)
@@ -3559,15 +3796,18 @@ func (r *ContainerStorageModuleReconciler) handleAutoUpgrade(ctx context.Context
 	}
 
 	// Skip if an upgrade is already in progress (snapshot exists)
-	annotations := csm.GetAnnotations()
-	if annotations != nil {
-		if _, hasSnapshot := annotations[preUpgradeSnapshotKey]; hasSnapshot {
-			log.Debugw("Skipping auto-upgrade: pre-upgrade snapshot exists, upgrade/rollback in progress")
-			return false, nil
-		}
+	if operatorutils.HasUpgradeInProgressMarker(csm.GetAnnotations()) {
+		log.Debugw("Skipping auto-upgrade: upgrade/rollback in progress")
+		return false, nil
 	}
 
+	// A standalone Authorization proxy-server CR has no driver type; resolve its versions and
+	// upgrade policy through the authorization-proxy-server entity, as GetVersion does.
 	driverType := csm.Spec.Driver.CSIDriverType
+	standaloneAuthServer := driverType == "" && csm.HasModule(csmv1.AuthorizationServer)
+	if standaloneAuthServer {
+		driverType = csmv1.DriverType(csmv1.AuthorizationServer)
+	}
 	latestCSMVersion, err := operatorutils.GetLatestCSMVersion(ctx, driverType, operatorConfig)
 	if err != nil {
 		return false, fmt.Errorf("failed to determine latest CSM version for %s: %w", driverType, err)
@@ -3584,13 +3824,7 @@ func (r *ContainerStorageModuleReconciler) handleAutoUpgrade(ctx context.Context
 		return false, nil
 	}
 
-	// Validate the upgrade path before proceeding
-	currentConfigVersion, err := operatorutils.GetVersion(ctx, csm, operatorConfig)
-	if err != nil {
-		return false, fmt.Errorf("failed to resolve current config version: %w", err)
-	}
-
-	// Temporarily set the version to latest to resolve target config version
+	// Resolve the target config version by temporarily pointing spec.version at the latest release.
 	origVersion := csm.Spec.Version
 	csm.Spec.Version = latestCSMVersion
 	targetConfigVersion, err := operatorutils.GetVersion(ctx, csm, operatorConfig)
@@ -3599,12 +3833,31 @@ func (r *ContainerStorageModuleReconciler) handleAutoUpgrade(ctx context.Context
 		return false, fmt.Errorf("failed to resolve target config version for %s: %w", latestCSMVersion, err)
 	}
 
-	isValid, err := operatorutils.IsValidUpgrade(ctx, currentConfigVersion, targetConfigVersion, driverType, operatorConfig)
-	if err != nil || !isValid {
-		log.Infow("Auto-upgrade: upgrade path is not valid, skipping",
+	// The source config version is the one recorded by the last successful reconcile. The
+	// current release may no longer be listed in csm-releases.yaml, so resolving it is only a
+	// fallback; the upgrade policy classifies the source from its CSM version.
+	currentConfigVersion := csm.GetAnnotations()[configVersionKey]
+	if currentConfigVersion == "" {
+		if resolved, resolveErr := operatorutils.GetVersion(ctx, csm, operatorConfig); resolveErr == nil {
+			currentConfigVersion = resolved
+		}
+	}
+
+	var decision operatorutils.UpgradeDecision
+	if standaloneAuthServer {
+		decision, err = operatorutils.EvaluateUpgrade(ctx, currentVersion, currentConfigVersion, targetConfigVersion, csmv1.Authorization, operatorConfig)
+	} else {
+		policyDriverType := driverType
+		if policyDriverType == csmv1.PowerScale {
+			policyDriverType = csmv1.PowerScaleName
+		}
+		decision, err = operatorutils.EvaluateUpgrade(ctx, currentVersion, currentConfigVersion, targetConfigVersion, policyDriverType, operatorConfig)
+	}
+	if err != nil || !decision.Allowed {
+		log.Infow("Auto-upgrade: upgrade is not allowed, skipping",
 			"from", currentVersion, "to", latestCSMVersion, "error", err)
 		r.EventRecorder.Eventf(csm, corev1.EventTypeWarning, csmv1.EventUpdated,
-			"Auto-upgrade from %s to %s is not a valid upgrade path; skipping", currentVersion, latestCSMVersion)
+			"Auto-upgrade from %s to %s is not allowed; skipping: %s", currentVersion, latestCSMVersion, decision.Reason)
 		return false, nil
 	}
 
@@ -3657,6 +3910,14 @@ func emitPlatformWarning(ctx context.Context, cr *csmv1.ContainerStorageModule, 
 
 // applyConfigVersionAnnotations - applies the config version annotation to the instance.
 func applyConfigVersionAnnotations(ctx context.Context, instance *csmv1.ContainerStorageModule, op operatorutils.OperatorConfig) bool {
+	return applyConfigVersionAnnotationsFrom(ctx, instance, instance, op)
+}
+
+// applyConfigVersionAnnotationsFrom - applies to instance the config version annotation of the
+// synced CR. instance may carry a newer spec than synced if the CR was modified while the sync
+// was running; stamping the newer version would hide the upgrade from the next reconcile, which
+// would then not save the pre-upgrade snapshot.
+func applyConfigVersionAnnotationsFrom(ctx context.Context, instance, synced *csmv1.ContainerStorageModule, op operatorutils.OperatorConfig) bool {
 	log := logger.GetLogger(ctx)
 
 	annotations := instance.GetAnnotations()
@@ -3667,14 +3928,14 @@ func applyConfigVersionAnnotations(ctx context.Context, instance *csmv1.Containe
 	var configVersion string
 	var err error
 
-	configVersion, err = operatorutils.GetVersion(ctx, instance, op)
+	configVersion, err = operatorutils.GetVersion(ctx, synced, op)
 	if err != nil {
 		return false
 	}
 
 	annotations[CSMVersionKey] = CSMVersion
-	if instance.Spec.Version != "" {
-		annotations[CSMVersionKey] = instance.Spec.Version
+	if synced.Spec.Version != "" {
+		annotations[CSMVersionKey] = synced.Spec.Version
 	}
 
 	if annotations[configVersionKey] != configVersion {

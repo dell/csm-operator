@@ -17,6 +17,10 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -40,6 +44,46 @@ var (
 	operatorConfig    operatorutils.OperatorConfig
 	badOperatorConfig operatorutils.OperatorConfig
 )
+
+// oldestModuleConfigVersion returns the oldest version directory under
+// operatorconfig/moduleconfig/<module>. Tests that need "an older supported version" use it so
+// they keep working when the release tooling prunes old version directories.
+func oldestModuleConfigVersion(module string) string {
+	dir := filepath.Join(operatorConfig.ConfigDirectory, "moduleconfig", module)
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		panic(err)
+	}
+	re := regexp.MustCompile(`^v(\d+)\.(\d+)\.(\d+)$`)
+	type version struct {
+		name  string
+		parts [3]int
+	}
+	var versions []version
+	for _, e := range entries {
+		m := re.FindStringSubmatch(e.Name())
+		if !e.IsDir() || m == nil {
+			continue
+		}
+		v := version{name: e.Name()}
+		for i := range v.parts {
+			v.parts[i], _ = strconv.Atoi(m[i+1])
+		}
+		versions = append(versions, v)
+	}
+	if len(versions) == 0 {
+		panic("no version directories in " + dir)
+	}
+	sort.Slice(versions, func(i, j int) bool {
+		for k := range versions[i].parts {
+			if versions[i].parts[k] != versions[j].parts[k] {
+				return versions[i].parts[k] < versions[j].parts[k]
+			}
+		}
+		return false
+	})
+	return versions[0].name
+}
 
 func TestMain(m *testing.M) {
 	status := 0
@@ -273,8 +317,16 @@ func (c customClient) Delete(_ context.Context, obj client.Object, _ ...client.D
 }
 
 // Get method is modified to always return no error
-// This is so we can test out errors when an object exists but cannot be deleted
-func (c customClient) Get(_ context.Context, _ client.ObjectKey, _ client.Object, _ ...client.GetOption) error {
+// This is so we can test out errors when an object exists but cannot be deleted.
+// The object is reported as existing but stale, so apply sees a change to make
+// instead of skipping the update as already up to date.
+func (c customClient) Get(_ context.Context, _ client.ObjectKey, obj client.Object, _ ...client.GetOption) error {
+	switch o := obj.(type) {
+	case *corev1.ConfigMap:
+		o.Data = map[string]string{"key": "stale"}
+	case *apiextv1.CustomResourceDefinition:
+		o.Spec.Group = "stale"
+	}
 	return nil
 }
 
@@ -357,6 +409,45 @@ func TestCommonCertManager_CRDsArePreservedOnDelete(t *testing.T) {
 	got := &apiextv1.CustomResourceDefinition{}
 	err = src.Get(ctx, client.ObjectKey{Name: "certificates.cert-manager.io"}, got)
 	assert.NoError(t, err, "CRD must remain present after uninstall")
+}
+
+func TestCommonCertManager_GetCertManagerError(t *testing.T) {
+	ctx := context.TODO()
+	cr := CsmAuthorizationCR()
+	badConfig := operatorConfig
+	badConfig.ConfigDirectory = "invalid-dir"
+
+	src := ctrlClientFake.NewClientBuilder().Build()
+
+	err := CommonCertManager(ctx, false, badConfig, cr, src, operatorutils.VersionSpec{})
+	assert.Error(t, err)
+}
+
+func TestCommonCertManager_GetCertManagerCRDsError(t *testing.T) {
+	ctx := context.TODO()
+	cr := CsmAuthorizationCR()
+	badConfig := operatorConfig
+	badConfig.ConfigDirectory = "invalid-dir"
+
+	src := ctrlClientFake.NewClientBuilder().Build()
+
+	err := CommonCertManager(ctx, false, badConfig, cr, src, operatorutils.VersionSpec{})
+	assert.Error(t, err)
+}
+
+func TestCommonCertManager_DeleteWithExistingObjects(t *testing.T) {
+	ctx := context.TODO()
+	cr := CsmAuthorizationCR()
+
+	deployment := &appsv1.Deployment{
+		TypeMeta:   metav1.TypeMeta{Kind: "Deployment"},
+		ObjectMeta: metav1.ObjectMeta{Name: "cert-manager", Namespace: "default"},
+	}
+
+	src := ctrlClientFake.NewClientBuilder().WithObjects(deployment).Build()
+
+	err := CommonCertManager(ctx, true, operatorConfig, cr, src, operatorutils.VersionSpec{})
+	assert.NoError(t, err)
 }
 
 // Success apply path in applyOrDeleteObjects.

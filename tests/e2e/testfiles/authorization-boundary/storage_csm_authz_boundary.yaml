@@ -1,0 +1,16 @@
+# Minimal ContainerStorageModule used only to exercise the
+# authorization-boundary ValidatingAdmissionPolicy.
+# The denial path is evaluated at admission, before any reconcile, so this CR
+# only needs to be schema- and CEL-valid; it is never expected to roll out pods.
+apiVersion: storage.dell.com/v1
+kind: ContainerStorageModule
+metadata:
+  name: authz-boundary-powerflex
+  namespace: csm-authz-boundary-tenant
+spec:
+  driver:
+    csiDriverType: "powerflex"
+    configVersion: ${CSM_VERSION_LATEST}
+    forceRemoveDriver: true
+    common:
+      imagePullPolicy: IfNotPresent

@@ -138,7 +138,7 @@ func TestObservabilityPrecheck(t *testing.T) {
 
 			tmpCR := customResource
 			observability := tmpCR.Spec.Modules[0]
-			observability.ConfigVersion = "v1.14.0"
+			observability.ConfigVersion = oldestModuleConfigVersion("observability")
 
 			sourceClient := ctrlClientFake.NewClientBuilder().WithObjects(isilonCreds).Build()
 			fakeControllerRuntimeClient := func(_ []byte) (ctrlClient.Client, error) {
@@ -1133,6 +1133,12 @@ func TestOtelCollector(t *testing.T) {
 			}
 
 			tmpCR := customResource
+			// Only the older otel image matters here; use the oldest config that still exists.
+			for i := range tmpCR.Spec.Modules {
+				if tmpCR.Spec.Modules[i].Name == csmv1.Observability {
+					tmpCR.Spec.Modules[i].ConfigVersion = oldestModuleConfigVersion("observability")
+				}
+			}
 
 			sourceClient := ctrlClientFake.NewClientBuilder().WithObjects().Build()
 
@@ -1150,6 +1156,34 @@ func TestOtelCollector(t *testing.T) {
 			sourceClient := ctrlClientFake.NewClientBuilder().WithObjects().Build()
 
 			return false, false, tmpCR, sourceClient, operatorConfig
+		},
+
+		"success - with custom registry": func(*testing.T) (bool, bool, csmv1.ContainerStorageModule, ctrlClient.Client, operatorutils.OperatorConfig) {
+			customResource, err := getCustomResource("./testdata/cr_powerscale_observability.yaml")
+			if err != nil {
+				panic(err)
+			}
+
+			tmpCR := customResource
+			tmpCR.Spec.CustomRegistry = "quay.io"
+			tmpCR.Spec.RetainImageRegistryPath = trueBool
+
+			sourceClient := ctrlClientFake.NewClientBuilder().WithObjects().Build()
+
+			return true, false, tmpCR, sourceClient, operatorConfig
+		},
+
+		"success - with version spec": func(*testing.T) (bool, bool, csmv1.ContainerStorageModule, ctrlClient.Client, operatorutils.OperatorConfig) {
+			customResource, err := getCustomResource("./testdata/cr_powerscale_observability.yaml")
+			if err != nil {
+				panic(err)
+			}
+
+			tmpCR := customResource
+
+			sourceClient := ctrlClientFake.NewClientBuilder().WithObjects().Build()
+
+			return true, false, tmpCR, sourceClient, operatorConfig
 		},
 	}
 
@@ -3004,7 +3038,7 @@ func TestObservabilityTopology_SupportedVersion_Deleting_DeletesObjects(t *testi
 				{
 					Name:    ObservabilityTopologyName,
 					Enabled: func() *bool { b := true; return &b }(),
-					Envs:    []corev1.EnvVar{{Name: TopologyLogLevel, Value: "INFO"}},
+					Envs:    []corev1.EnvVar{{Name: TopologyLogLevel, Value: "DEBUG"}},
 				},
 			},
 		}, nil
@@ -3029,17 +3063,59 @@ spec:
       containers:
       - name: karavi-topology
         image: quay.io/dell/container-storage-modules/csm-topology:v1.0.0
-`, cr.Namespace)
+        env:
+        - name: TOPOLOGY_LOG_LEVEL
+          value: %s
+`, cr.Namespace, TopologyLogLevel)
 		return []byte(yaml), nil
 	}
 
 	cr := csmv1.ContainerStorageModule{ObjectMeta: metav1.ObjectMeta{Name: "isilon", Namespace: "isilon"}}
-	// Seed an existing Deployment so delete path exercises a real delete.
-	existing := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: "karavi-topology", Namespace: cr.Namespace}}
-	client := ctrlClientFake.NewClientBuilder().WithObjects(existing).Build()
+	client := ctrlClientFake.NewClientBuilder().WithObjects().Build()
 
 	err := ObservabilityTopology(ctx, true, operatorConfig, cr, client, operatorutils.VersionSpec{})
 	assert.NoError(t, err)
+}
+
+func TestObservabilityTopology_GetTopologyError(t *testing.T) {
+	ctx := context.Background()
+
+	// Save & restore seams
+	origGetObs := getObservabilityModuleFn
+	origReadCfg := readConfigFileFn
+	origGetVer := getVersionFn
+	defer func() {
+		getObservabilityModuleFn = origGetObs
+		readConfigFileFn = origReadCfg
+		getVersionFn = origGetVer
+	}()
+
+	getVersionFn = func(_ context.Context, _ *csmv1.ContainerStorageModule, _ operatorutils.OperatorConfig) (string, error) {
+		return "v2.13.0", nil
+	}
+
+	getObservabilityModuleFn = func(_ csmv1.ContainerStorageModule) (csmv1.Module, error) {
+		return csmv1.Module{
+			Name:    csmv1.Observability,
+			Enabled: true,
+			Components: []csmv1.ContainerTemplate{
+				{
+					Name:    ObservabilityTopologyName,
+					Enabled: func() *bool { b := true; return &b }(),
+				},
+			},
+		}, nil
+	}
+
+	readConfigFileFn = func(_ context.Context, _ csmv1.Module, _ csmv1.ContainerStorageModule, _ operatorutils.OperatorConfig, _ string) ([]byte, error) {
+		return nil, fmt.Errorf("config file read error")
+	}
+
+	cr := csmv1.ContainerStorageModule{ObjectMeta: metav1.ObjectMeta{Name: "isilon", Namespace: "isilon"}}
+	client := ctrlClientFake.NewClientBuilder().WithObjects().Build()
+
+	err := ObservabilityTopology(ctx, false, operatorConfig, cr, client, operatorutils.VersionSpec{})
+	assert.Error(t, err)
 }
 
 // Also cover precedence: component.Image should override matched.Images when non-empty
@@ -3657,6 +3733,72 @@ func TestIssuerCertServiceObs_Success(t *testing.T) {
 	assert.NoError(t, err)
 }
 
+func TestIssuerCertServiceObs_Delete_Success(t *testing.T) {
+	ctx := context.Background()
+
+	// CR with observability module and otel-collector enabled
+	cr, err := getCustomResource("./testdata/cr_powerscale_observability.yaml")
+	if err != nil {
+		panic(err)
+	}
+
+	ctrlClient := ctrlClientFake.NewClientBuilder().Build()
+	err = IssuerCertServiceObs(ctx, true, operatorConfig, cr, ctrlClient)
+	assert.NoError(t, err)
+}
+
+func TestIssuerCertServiceObs_TopologyComponent(t *testing.T) {
+	ctx := context.Background()
+
+	// CR with observability module and topology enabled
+	cr, err := getCustomResource("./testdata/cr_powerscale_observability.yaml")
+	if err != nil {
+		panic(err)
+	}
+
+	ctrlClient := ctrlClientFake.NewClientBuilder().Build()
+	err = IssuerCertServiceObs(ctx, false, operatorConfig, cr, ctrlClient)
+	assert.NoError(t, err)
+}
+
+func TestIssuerCertServiceObs_PowerStoreMetricsComponent(t *testing.T) {
+	ctx := context.Background()
+
+	// CR with observability module and powerstore metrics enabled
+	cr, err := getCustomResource("./testdata/cr_powerstore_observability.yaml")
+	if err != nil {
+		panic(err)
+	}
+
+	ctrlClient := ctrlClientFake.NewClientBuilder().Build()
+	err = IssuerCertServiceObs(ctx, false, operatorConfig, cr, ctrlClient)
+	assert.NoError(t, err)
+}
+
+func TestIssuerCertServiceObs_NoEnabledComponents(t *testing.T) {
+	ctx := context.Background()
+
+	// CR with observability module but no components enabled
+	cr, err := getCustomResource("./testdata/cr_powerscale_observability.yaml")
+	if err != nil {
+		panic(err)
+	}
+
+	// Disable all components
+	for i := range cr.Spec.Modules {
+		if cr.Spec.Modules[i].Name == csmv1.Observability {
+			for j := range cr.Spec.Modules[i].Components {
+				enabled := false
+				cr.Spec.Modules[i].Components[j].Enabled = &enabled
+			}
+		}
+	}
+
+	ctrlClient := ctrlClientFake.NewClientBuilder().Build()
+	err = IssuerCertServiceObs(ctx, false, operatorConfig, cr, ctrlClient)
+	assert.NoError(t, err)
+}
+
 func TestGetTopology_InvalidCRName_ReturnsError(t *testing.T) {
 	ctx := context.Background()
 
@@ -3916,7 +4058,7 @@ func TestGetOtelCollector_InvalidNginxProxyImage_ReturnsError(t *testing.T) {
 				if component.Name == ObservabilityOtelCollectorName {
 					// Set invalid nginx proxy image env var with newline for YAML injection attempt
 					for k, env := range component.Envs {
-						if env.Name == NginxProxyImage {
+						if env.Name == "NGINX_PROXY_IMAGE" {
 							customResource.Spec.Modules[i].Components[j].Envs[k].Value = "nginx:latest\nmalicious: content"
 							found = true
 							break
@@ -3925,7 +4067,7 @@ func TestGetOtelCollector_InvalidNginxProxyImage_ReturnsError(t *testing.T) {
 					// If env var doesn't exist, add it
 					if !found {
 						customResource.Spec.Modules[i].Components[j].Envs = append(component.Envs, corev1.EnvVar{
-							Name:  NginxProxyImage,
+							Name:  "NGINX_PROXY_IMAGE",
 							Value: "nginx:latest\nmalicious: content",
 						})
 						found = true

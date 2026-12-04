@@ -282,7 +282,7 @@ func TestModifyUnityCRStorageCapacity(t *testing.T) {
 			name: "CSIDriverSpec present with StorageCapacity true: should output true",
 			cr: func() csmv1.ContainerStorageModule {
 				res := csmForUnity("csm")
-				res.Spec.Driver.CSIDriverSpec = &csmv1.CSIDriverSpec{StorageCapacity: true}
+				res.Spec.Driver.CSIDriverSpec = &csmv1.CSIDriverSpec{StorageCapacity: boolPtr(true)}
 				return res
 			}(),
 			expectedCapacity: "true",
@@ -291,10 +291,19 @@ func TestModifyUnityCRStorageCapacity(t *testing.T) {
 			name: "CSIDriverSpec present with StorageCapacity false: should output false",
 			cr: func() csmv1.ContainerStorageModule {
 				res := csmForUnity("csm")
-				res.Spec.Driver.CSIDriverSpec = &csmv1.CSIDriverSpec{StorageCapacity: false}
+				res.Spec.Driver.CSIDriverSpec = &csmv1.CSIDriverSpec{StorageCapacity: boolPtr(false)}
 				return res
 			}(),
 			expectedCapacity: "false",
+		},
+		{
+			name: "CSIDriverSpec present with StorageCapacity unset: should use default true",
+			cr: func() csmv1.ContainerStorageModule {
+				res := csmForUnity("csm")
+				res.Spec.Driver.CSIDriverSpec = &csmv1.CSIDriverSpec{FSGroupPolicy: "File"}
+				return res
+			}(),
+			expectedCapacity: "true",
 		},
 	}
 

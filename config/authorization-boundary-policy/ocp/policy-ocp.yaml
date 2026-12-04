@@ -1,0 +1,45 @@
+# Copyright © 2026 Dell Inc. or its subsidiaries. All Rights Reserved.
+#
+# OpenShift overlay for the authorization-boundary policy.
+# Apply IN ADDITION to policy-k8s.yaml on OpenShift. It adds the privileged-SCC `use`
+# check (the `security.openshift.io` API group exists only on OpenShift; checking it on
+# vanilla Kubernetes would falsely deny delegated non-wildcard installers).
+#
+# Before applying, replace <OPERATOR_NAMESPACE> and <OPERATOR_SA_NAME> with the operator
+# namespace and ServiceAccount (see README.md).
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: csm-authorization-boundary-ocp.storage.dell.com
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: ["storage.dell.com"]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["containerstoragemodules"]
+  matchConditions:
+    - name: exclude-operator-sa
+      expression: "request.userInfo.username != 'system:serviceaccount:<OPERATOR_NAMESPACE>:<OPERATOR_SA_NAME>'"
+    - name: create-or-spec-change
+      expression: >-
+        request.operation == 'CREATE' || (oldObject != null && (oldObject.spec !=
+        object.spec || (has(object.metadata.annotations) && object.metadata.annotations.exists(k,
+        k.startsWith('storage.dell.com/') && !(has(oldObject.metadata.annotations)
+        && k in oldObject.metadata.annotations && oldObject.metadata.annotations[k]
+        == object.metadata.annotations[k]))) || (has(oldObject.metadata.annotations)
+        && oldObject.metadata.annotations.exists(k, k.startsWith('storage.dell.com/')
+        && !(has(object.metadata.annotations) && k in object.metadata.annotations)))))
+  validations:
+    - expression: "authorizer.group('security.openshift.io').resource('securitycontextconstraints').name('privileged').check('use').allowed()"
+      message: "requester may not use the privileged SCC; CSM node DaemonSets require
+        it (cluster-admin-equivalent operation)"
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: csm-authorization-boundary-ocp-binding.storage.dell.com
+spec:
+  policyName: csm-authorization-boundary-ocp.storage.dell.com
+  validationActions: ["Deny"]

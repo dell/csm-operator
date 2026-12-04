@@ -89,9 +89,8 @@ vet: ## Run go vet against code.
 test: manifests gen-semver fmt vet envtest ## Run tests.
 	KUBEBUILDER_ASSETS="$(shell $(ENVTEST) use $(ENVTEST_K8S_VERSION) -p path)" go test ./... -coverprofile cover.out
 
-unit-test: go-code-tester ## Run all unit tests as they are done in the GitHub action
-	GITHUB_OUTPUT=/dev/null \
-	./go-code-tester 90 "." "" "true" "" "" "./pkg/constants|./api/v1|./core|./tests"
+unit-test: ## Run all unit tests as they are done in the GitHub action
+	@bash -c 'eval "$$(cd ../.. && tools/get-project-ci-params.sh csm-operator)"; GITHUB_OUTPUT=/dev/null ../../.github/actions/go-code-tester/entrypoint.sh "$$CODE_COVERAGE_TARGET" "." "$$SKIP_LIST" "true" "$$SKIP_TEST" "$$RUN_TEST" "$$EXCLUDE_DIRECTORIES"'
 
 controller-unit-test:
 	go clean -cache && go test -v -coverprofile=c.out github.com/dell/csm-operator/controllers
@@ -104,10 +103,6 @@ module-unit-test:
 
 operatorutils-unit-test:
 	go clean -cache && go test -v -coverprofile=c.out github.com/dell/csm-operator/pkg/operatorutils
-
-go-code-tester:
-	curl -o go-code-tester -L https://raw.githubusercontent.com/dell/common-github-actions/main/go-code-tester/entrypoint.sh \
-	&& chmod +x go-code-tester
 
 ##@ Build
 
@@ -138,20 +133,41 @@ static-manager: manifests kustomize ## Creates the operator manifests in deploy 
 	cd config/manager && $(KUSTOMIZE) edit set image controller=${IMG}
 	$(KUSTOMIZE) build config/install > deploy/operator.yaml
 
-static-manifests: static-crd static-manager
+# Identity of the operator ServiceAccount that the authorization-boundary policy excludes.
+# Override for OLM / custom-namespace / custom-ServiceAccount installs, e.g.:
+#   make static-policy OPERATOR_NAMESPACE=openshift-operators POLICY_OUT_DIR=/tmp/policy
+# The exclusion is an exact match on system:serviceaccount:<namespace>:<serviceaccount>.
+OPERATOR_NAMESPACE ?= dell-csm-operator
+OPERATOR_SA_NAME ?= dell-csm-operator-manager-service-account
+POLICY_OUT_DIR ?= deploy
+
+# render-policy <kustomize dir> <output file>: build, then resolve the identity placeholders.
+define render-policy
+set -e ;\
+trap 'rm -f $(2).tmp' EXIT ;\
+$(KUSTOMIZE) build $(1) > $(2).tmp ;\
+sed -e 's|<OPERATOR_NAMESPACE>|$(OPERATOR_NAMESPACE)|g' -e 's|<OPERATOR_SA_NAME>|$(OPERATOR_SA_NAME)|g' $(2).tmp > $(2)
+endef
+
+static-policy: kustomize ## Builds the authorization-boundary policy manifests (k8s base, and OpenShift = base + SCC check) into POLICY_OUT_DIR (default: deploy). Set OPERATOR_NAMESPACE / OPERATOR_SA_NAME for non-default installs.
+	@echo '$(OPERATOR_NAMESPACE)' | grep -Eq '^[a-z0-9]([-a-z0-9]*[a-z0-9])?$$' || { echo "invalid OPERATOR_NAMESPACE '$(OPERATOR_NAMESPACE)'"; exit 1; }
+	@echo '$(OPERATOR_SA_NAME)' | grep -Eq '^[a-z0-9]([-.a-z0-9]*[a-z0-9])?$$' || { echo "invalid OPERATOR_SA_NAME '$(OPERATOR_SA_NAME)'"; exit 1; }
+	@mkdir -p $(POLICY_OUT_DIR)
+	@$(call render-policy,config/authorization-boundary-policy/base,$(POLICY_OUT_DIR)/authorization-boundary-policy.yaml)
+	@$(call render-policy,config/authorization-boundary-policy/ocp,$(POLICY_OUT_DIR)/authorization-boundary-policy-ocp.yaml)
+	@if grep -n '<OPERATOR_' $(POLICY_OUT_DIR)/authorization-boundary-policy.yaml $(POLICY_OUT_DIR)/authorization-boundary-policy-ocp.yaml; then \
+		echo "unresolved <OPERATOR_...> placeholder in rendered authorization-boundary policy"; exit 1; fi
+
+static-manifests: static-crd static-manager static-policy
 
 ##@ Samples
 
-CSM_VERSION ?= v1.18.3
-OCP_VERSION ?=
+CSM_VERSION ?= v1.19.0
 
 .PHONY: samples
-samples: kustomize ## Pre-render bundle.yaml for a CSM release (and optional OCP release).
-	## Usage: make samples CSM_VERSION=v1.18.2 [OCP_VERSION=1.12.2]
+samples: kustomize ## Pre-render bundle.yaml for a CSM release.
+	## Usage: make samples CSM_VERSION=v1.19.0
 	$(KUSTOMIZE) build samples/$(CSM_VERSION) > samples/$(CSM_VERSION)/bundle.yaml
-ifdef OCP_VERSION
-	$(KUSTOMIZE) build samples/$(CSM_VERSION)/ocp/$(OCP_VERSION) > samples/$(CSM_VERSION)/ocp/$(OCP_VERSION)/bundle.yaml
-endif
 
 install: static-crd ## Install CRDs into the K8s cluster specified in ~/.kube/config.
 	$(KUSTOMIZE) build config/crd | kubectl apply -f -
@@ -193,7 +209,8 @@ envtest: ## Download envtest-setup locally if necessary.
 	$(call go-get-tool,$(ENVTEST),sigs.k8s.io/controller-runtime/tools/setup-envtest,latest)
 
 # go-get-tool will 'go get' any package $2 and install it to $1.
-PROJECT_DIR := $(shell dirname $(abspath $(lastword $(MAKEFILE_LIST))))
+# Resolve tools relative to this Makefile, not the last included metadata file.
+PROJECT_DIR := $(abspath $(dir $(firstword $(MAKEFILE_LIST))))
 define go-get-tool
 @[ -f $(1) ] || { \
 set -e ;\
@@ -212,8 +229,13 @@ endef
 yamlfmt: download-yamlfmt
 	@find . -name "*.yaml" -o -name "*.yml" | xargs yamlfmt -conf yamlfmt.merged
 
+# Refresh the "officially validated" sentence in the CSV description from release-config.yaml and the certification OCP version list.
+.PHONY: update-validated-versions
+update-validated-versions:
+	../../.github/scripts/update-csv-validated-versions.sh
+
 .PHONY: _bundle
-_bundle: tidy static-manifests gen-semver kustomize ## Generate bundle manifests and metadata, then validate generated files. Set --use-image-digests=true to use SHA ID of image instead of image tag.
+_bundle: update-validated-versions tidy static-manifests gen-semver kustomize ## Generate bundle manifests and metadata, then validate generated files. Set --use-image-digests=true to use SHA ID of image instead of image tag.
 	operator-sdk generate kustomize manifests -q
 	cd config/manager && $(KUSTOMIZE) edit set image controller=$(IMG)
 	$(KUSTOMIZE) build config/manifests | operator-sdk generate bundle -q --overwrite --version $(BUNDLE_VERSION) $(BUNDLE_METADATA_OPTS) --use-image-digests=false
@@ -230,7 +252,7 @@ LABEL com.redhat.delivery.operator.bundle=true' bundle.Dockerfile
 bundle: download-yamlfmt _bundle
 	@echo "Formatting all YAML files in bundle, config, and deploy directories..."
 	@find bundle config deploy -type f \( -name "*.yaml" -o -name "*.yml" \) -print0 | xargs -0 -r yamlfmt -conf yamlfmt.merged
-	
+
 	@echo "Formatting any changed YAML files..."
 	@git diff --name-only --relative | while IFS= read -r f; do \
 		case "$$f" in \

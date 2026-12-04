@@ -150,7 +150,7 @@ const (
 	NginxProxyImage string = "<NGINX_PROXY_IMAGE>"
 
 	// DefaultNginxProxyImage - default otel-collector TLS proxy image.
-	DefaultNginxProxyImage string = "quay.io/nginx/nginx-unprivileged:1.31.8"
+	DefaultNginxProxyImage string = "quay.io/nginx/nginx-unprivileged:1.31.10"
 
 	// OtelCollectorImage - Otel collector image name
 	OtelCollectorImage string = "<OTEL_COLLECTOR_IMAGE>"
@@ -698,7 +698,7 @@ func getOtelCollector(ctx context.Context, op operatorutils.OperatorConfig, cr c
 	if !nginxProxyImageFromConfigMap && cr.Spec.CustomRegistry != "" {
 		nginxProxyImage = operatorutils.ResolveImage(ctx, nginxProxyImage, cr)
 	}
-	otelCollectorImage := "ghcr.io/open-telemetry/opentelemetry-collector-releases/opentelemetry-collector:0.160.0"
+	otelCollectorImage := "ghcr.io/open-telemetry/opentelemetry-collector-releases/opentelemetry-collector:0.166.0"
 	otelCollectorImageFromConfigMap := false
 	configVersion, err := operatorutils.GetVersion(ctx, &cr, op)
 	if err != nil {
@@ -725,9 +725,10 @@ func getOtelCollector(ctx context.Context, op operatorutils.OperatorConfig, cr c
 			}
 
 			for _, env := range component.Envs {
-				if env.Name == NginxProxyImage && strings.ContainsAny(env.Value, "\r\n") {
-					return "", fmt.Errorf("invalid image for YAML substitution: nginx proxy image contains a newline")
-				}
+				// Match the env by exact name so admission-time CEL (which keys on
+				// e.name == "NGINX_PROXY_IMAGE") and this controller agree. The prior
+				// substring test matched any name contained in the placeholder
+				// (e.g. "NGINX", "IMAGE", ">").
 				if env.Name == "NGINX_PROXY_IMAGE" {
 					nginxProxyImage = env.Value
 					nginxProxyImageFromConfigMap = false

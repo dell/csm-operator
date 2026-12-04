@@ -46,6 +46,9 @@ type TestfileSpec struct {
 	// sample uses configVersion but the test needs spec.version.
 	VersionOverride string
 
+	// CustomRegistry, if non-empty, sets spec.customRegistry. Only valid together with spec.version.
+	CustomRegistry string
+
 	// EnableModules lists module names to set enabled=true
 	// (e.g., ["authorization", "observability"]).
 	EnableModules []string
@@ -476,6 +479,9 @@ func applyOverrides(cr *csmv1.ContainerStorageModule, spec TestfileSpec) {
 	}
 	if spec.ImagePullPolicy != "" {
 		applyImagePullPolicy(cr, corev1.PullPolicy(spec.ImagePullPolicy))
+	}
+	if spec.CustomRegistry != "" {
+		cr.Spec.CustomRegistry = spec.CustomRegistry
 	}
 	if spec.UpgradePolicy != "" {
 		cr.Spec.Upgrade = csmv1.UpgradePolicy(spec.UpgradePolicy)
@@ -2285,6 +2291,17 @@ func testfileSpecs() []TestfileSpec {
 			Namespace:       "${E2E_NS_POWERFLEX}",
 			Name:            "vxflexos",
 			VersionOverride: csmVersionAt(version.NMinusTwo),
+			Replicas:        int32Ptr(1),
+			ImagePullPolicy: "Always",
+		},
+		{
+			// Upgrade target whose customRegistry is outside the image allowlist; used to verify that
+			// the allowlist rejects an upgrade that would pull images from an attacker-controlled registry.
+			OutputFilename:  "storage_csm_powerscale_attacker_registry.yaml",
+			SamplePath:      samplePath("powerscale", version.Latest),
+			Namespace:       "${E2E_NS_POWERSCALE}",
+			Name:            "isilon",
+			CustomRegistry:  "attacker.example.com",
 			Replicas:        int32Ptr(1),
 			ImagePullPolicy: "Always",
 		},

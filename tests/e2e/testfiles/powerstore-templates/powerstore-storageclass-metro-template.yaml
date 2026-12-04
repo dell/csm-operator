@@ -6,6 +6,8 @@ provisioner: "csi-powerstore.dellemc.com"
 parameters:
   arrayID: REPLACE_GLOBALID
   csi.storage.k8s.io/fstype: "ext4"
+  # Optional: set this only when explicitly requesting XFS V4 on a V4-capable node
+  # xfsFormatVersion: "v4"
   # Metro replication parameters
   replication.storage.dell.com/isReplicationEnabled: "true"
   replication.storage.dell.com/mode: "METRO"

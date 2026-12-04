@@ -538,3 +538,116 @@ func TestExpandPathTokensEdgeCases(t *testing.T) {
 	// Test with nested braces (should only match outermost)
 	assert.Equal(t, "{{entity}}/file.yaml", info.ExpandPathTokens("{{entity}}/file.yaml"))
 }
+
+const policyReleasesYAML = `upgradePolicy:
+  skipUpgradeFloor: v1.16.0
+  skipUpgradeFloorConfigVersions:
+    powerflex: v2.16.0
+    authorization-proxy-server: v2.4.0
+v1.19.0:
+  powerflex:
+    version: v2.19.0
+    minUpgradeFrom: v2.17.0
+  authorization-proxy-server:
+    version: v2.7.0
+    minUpgradeFrom: v2.5.0
+v1.18.1:
+  powerflex:
+    version: v2.18.0
+    minUpgradeFrom: v2.16.0
+v1.18.0:
+  powerflex:
+    version: v2.18.0
+    minUpgradeFrom: v2.16.0
+v1.17.0:
+  powerflex:
+    version: v2.17.0
+    minUpgradeFrom: v2.15.0
+v1.16.0:
+  powerflex:
+    version: v2.16.0
+    minUpgradeFrom: v2.14.0
+`
+
+func loadPolicyInfo(t *testing.T, content string) *Info {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "csm-releases.yaml")
+	require.NoError(t, os.WriteFile(path, []byte(content), 0o600))
+	info, err := Load(path)
+	require.NoError(t, err)
+	return info
+}
+
+func TestLoadUpgradePolicy(t *testing.T) {
+	info := loadPolicyInfo(t, policyReleasesYAML)
+
+	assert.Equal(t, "v1.16.0", info.SkipUpgradeFloor())
+	assert.Equal(t, "v2.16.0", info.SkipUpgradeFloorConfigVersion("powerflex"))
+	assert.Equal(t, "v2.4.0", info.SkipUpgradeFloorConfigVersion("authorization-proxy-server"))
+	assert.Empty(t, info.SkipUpgradeFloorConfigVersion("unknown"))
+
+	// upgradePolicy must not be treated as a CSM release.
+	assert.Equal(t, []string{"v1.19.0", "v1.18.1", "v1.17.0", "v1.16.0"}, info.CSMVersions)
+	_, exists := info.SupportedCSMVersions("upgradePolicy")
+	assert.False(t, exists)
+}
+
+func TestLoadWithoutUpgradePolicy(t *testing.T) {
+	info := loadPolicyInfo(t, "v1.19.0:\n  powerflex:\n    version: v2.19.0\n    minUpgradeFrom: v2.17.0\n")
+
+	assert.Empty(t, info.SkipUpgradeFloor())
+	assert.Empty(t, info.SkipUpgradeFloorConfigVersion("powerflex"))
+}
+
+func TestLoadInvalidUpgradePolicy(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "csm-releases.yaml")
+	require.NoError(t, os.WriteFile(path, []byte("upgradePolicy: [not, a, map]\nv1.19.0:\n  powerflex:\n    version: v2.19.0\n"), 0o600))
+	_, err := Load(path)
+	assert.Error(t, err)
+
+	require.NoError(t, os.WriteFile(path, []byte("upgradePolicy:\n  skipUpgradeFloor: not-a-version\nv1.19.0:\n  powerflex:\n    version: v2.19.0\n"), 0o600))
+	ResetForTest()
+	_, err = Load(path)
+	assert.Error(t, err)
+}
+
+func TestIsCSMVersionInWindow(t *testing.T) {
+	info := loadPolicyInfo(t, policyReleasesYAML)
+
+	tests := []struct {
+		version string
+		want    bool
+		wantErr bool
+	}{
+		{"v1.19.0", true, false},
+		{"v1.18.0", true, false},
+		{"v1.18.1", true, false},
+		{"v1.17.3", true, false}, // unlisted patch of a window minor
+		{"v1.16.3", false, false},
+		{"v1.15.0", false, false},
+		{"v2.0.0", false, false},
+		{"garbage", false, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.version, func(t *testing.T) {
+			got, err := info.IsCSMVersionInWindow(tt.version)
+			if tt.wantErr {
+				assert.Error(t, err)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, got)
+		})
+	}
+}
+
+func TestIsConfigVersionInWindow(t *testing.T) {
+	info := loadPolicyInfo(t, policyReleasesYAML)
+
+	assert.True(t, info.IsConfigVersionInWindow("powerflex", "v2.19.0"))
+	assert.True(t, info.IsConfigVersionInWindow("powerflex", "v2.18.0"))
+	assert.True(t, info.IsConfigVersionInWindow("powerflex", "v2.17.0"))
+	assert.False(t, info.IsConfigVersionInWindow("powerflex", "v2.16.0"))
+	assert.False(t, info.IsConfigVersionInWindow("powerflex", "v2.15.0"))
+	assert.False(t, info.IsConfigVersionInWindow("unknown", "v2.19.0"))
+}

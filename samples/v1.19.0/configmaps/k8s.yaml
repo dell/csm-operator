@@ -1,0 +1,67 @@
+#
+# Copyright © 2026 Dell Inc. or its subsidiaries. All Rights Reserved.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#      http://www.apache.org/licenses/LICENSE-2.0
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+#
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: csm-images
+  # Update the namespace below to point to the namespace where Dell CSM operator is installed before applying. dell-csm-operator is the default namespace where Dell CSM operator is typically installed.
+  namespace: dell-csm-operator
+data:
+  versions.yaml: |-
+    - version: v1.19.0
+      images:
+        # ===== PowerStore Images =====
+        powerstore: quay.io/dell/container-storage-modules/csi-powerstore:v2.19.0
+        # ===== PowerFlex Images =====
+        powerflex: quay.io/dell/container-storage-modules/csi-vxflexos:v2.19.0
+        sdc: quay.io/dell/storage/powerflex/sdc:5.2-2
+        sdc-monitor: quay.io/dell/storage/powerflex/sdc:5.2-2
+        # ===== PowerScale Images =====
+        isilon: quay.io/dell/container-storage-modules/csi-isilon:v2.19.0
+        # ===== PowerMax Images =====
+        powermax: quay.io/dell/container-storage-modules/csi-powermax:v2.19.0
+        csipowermax-reverseproxy: quay.io/dell/container-storage-modules/csipowermax-reverseproxy:v2.18.0
+        # ===== Unity Images =====
+        unity: quay.io/dell/container-storage-modules/csi-unity:v2.19.0
+        # ===== COSI Images =====
+        cosi: quay.io/dell/container-storage-modules/cosi:v1.3.0
+        # ===== Common Images =====
+        #   -- CSI Sidecars --
+        provisioner: registry.k8s.io/sig-storage/csi-provisioner:v6.4.1
+        attacher: registry.k8s.io/sig-storage/csi-attacher:v4.13.1
+        registrar: registry.k8s.io/sig-storage/csi-node-driver-registrar:v2.18.1
+        resizer: registry.k8s.io/sig-storage/csi-resizer:v2.3.1
+        snapshotter: registry.k8s.io/sig-storage/csi-snapshotter:v8.7.1
+        csi-metadata-retriever: quay.io/dell/container-storage-modules/csi-metadata-retriever:v1.16.0
+        external-health-monitor: registry.k8s.io/sig-storage/csi-external-health-monitor-controller:v0.18.0
+        csi-addons: quay.io/csiaddons/k8s-sidecar:v0.15.1
+        objectstorage-provisioner-sidecar: gcr.io/k8s-staging-sig-storage/objectstorage-sidecar:release-0.2
+        #   -- Resiliency --
+        podmon: quay.io/dell/container-storage-modules/podmon:v1.18.0
+        #   -- Observability --
+        metrics-powermax: quay.io/dell/container-storage-modules/csm-metrics-powermax:v1.12.0
+        metrics-powerstore: quay.io/dell/container-storage-modules/csm-metrics-powerstore:v1.17.0
+        metrics-powerflex: quay.io/dell/container-storage-modules/csm-metrics-powerflex:v1.17.0
+        metrics-powerscale: quay.io/dell/container-storage-modules/csm-metrics-powerscale:v1.14.0
+        otel-collector: ghcr.io/open-telemetry/opentelemetry-collector-releases/opentelemetry-collector:0.166.0
+        #   -- Replication --
+        dell-csi-replicator: quay.io/dell/container-storage-modules/dell-csi-replicator:v1.17.0
+        dell-replication-controller-manager: quay.io/dell/container-storage-modules/dell-replication-controller:v1.17.0
+        #   -- Authorization --
+        csm-authorization: quay.io/dell/container-storage-modules/csm-authorization:v2.7.0
+        redis: redis:8.12.0-alpine
+        nginx-proxy: quay.io/nginx/nginx-unprivileged:1.31.10
+        cert-manager-cainjector: quay.io/jetstack/cert-manager-cainjector:v1.21.3
+        cert-manager-controller: quay.io/jetstack/cert-manager-controller:v1.21.3
+        cert-manager-webhook: quay.io/jetstack/cert-manager-webhook:v1.21.3

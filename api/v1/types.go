@@ -23,6 +23,9 @@ type CSMStateType string
 type CSMOperatorConditionType string
 
 // ImageType - represents type of image
+// The pattern admits only characters that can occur in an image reference. Images are substituted
+// into YAML manifests, so whitespace, newlines and quotes must never be accepted.
+// +kubebuilder:validation:Pattern=`^[a-zA-Z0-9._/:@+-]*$`
 type ImageType string
 
 // DriverType - type representing the type of the driver. e.g. - powermax, unity
@@ -123,6 +126,14 @@ const (
 	EventUpdated = "Updated"
 	// EventCompleted - Completed in event recorder
 	EventCompleted = "Completed"
+	// EventAuthzBoundaryPolicyMissing - authorization-boundary ValidatingAdmissionPolicy is not installed
+	EventAuthzBoundaryPolicyMissing = "AuthzBoundaryPolicyMissing"
+	// EventAuthzBoundaryOCPPolicyMissing - OpenShift authorization-boundary ValidatingAdmissionPolicy is not installed
+	EventAuthzBoundaryOCPPolicyMissing = "AuthzBoundaryOCPPolicyMissing"
+	// EventAuthzBoundaryPolicyNotEnforced - authorization-boundary policy exists but no binding makes it deny
+	EventAuthzBoundaryPolicyNotEnforced = "AuthzBoundaryPolicyNotEnforced"
+	// EventAuthzBoundaryOCPPolicyNotEnforced - OpenShift authorization-boundary policy exists but no binding makes it deny
+	EventAuthzBoundaryOCPPolicyNotEnforced = "AuthzBoundaryOCPPolicyNotEnforced"
 
 	// Succeeded - constant
 	Succeeded CSMOperatorConditionType = "Succeeded"
@@ -789,6 +800,7 @@ type ContainerTemplate struct {
 
 	// ProxyService is the image tag for the Container
 	// +operator-sdk:csv:customresourcedefinitions:type=spec,displayName="Authorization Proxy Service Container Image"
+	// +kubebuilder:validation:Pattern=`^[a-zA-Z0-9._/:@+-]*$`
 	ProxyService string `json:"proxyService,omitempty" yaml:"proxyService,omitempty"`
 
 	// ProxyServiceReplicas is the number of replicas for the proxy service deployment
@@ -797,6 +809,7 @@ type ContainerTemplate struct {
 
 	// TenantService is the image tag for the Container
 	// +operator-sdk:csv:customresourcedefinitions:type=spec,displayName="Authorization Tenant Service Container Image"
+	// +kubebuilder:validation:Pattern=`^[a-zA-Z0-9._/:@+-]*$`
 	TenantService string `json:"tenantService,omitempty" yaml:"tenantService,omitempty"`
 
 	// TenantServiceReplicas is the number of replicas for the tenant service deployment
@@ -805,6 +818,7 @@ type ContainerTemplate struct {
 
 	// RoleService is the image tag for the Container
 	// +operator-sdk:csv:customresourcedefinitions:type=spec,displayName="Authorization Role Service Container Image"
+	// +kubebuilder:validation:Pattern=`^[a-zA-Z0-9._/:@+-]*$`
 	RoleService string `json:"roleService,omitempty" yaml:"roleService,omitempty"`
 
 	// RoleServiceReplicas is the number of replicas for the role service deployment
@@ -813,6 +827,7 @@ type ContainerTemplate struct {
 
 	// StorageService is the image tag for the Container
 	// +operator-sdk:csv:customresourcedefinitions:type=spec,displayName="Authorization Storage Service Container Image"
+	// +kubebuilder:validation:Pattern=`^[a-zA-Z0-9._/:@+-]*$`
 	StorageService string `json:"storageService,omitempty" yaml:"storageService,omitempty"`
 
 	// StorageServiceReplicas is the number of replicas for storage service deployment
@@ -821,6 +836,7 @@ type ContainerTemplate struct {
 
 	// AuthorizationController is the image tag for the container
 	// +operator-sdk:csv:customresourcedefinitions:type=spec,displayName="Authorization Controller Container Image"
+	// +kubebuilder:validation:Pattern=`^[a-zA-Z0-9._/:@+-]*$`
 	AuthorizationController string `json:"authorizationController,omitempty" yaml:"authorizationController,omitempty"`
 
 	// AuthorizationControllerReplicas is the number of replicas for the authorization controller deployment
@@ -841,18 +857,26 @@ type ContainerTemplate struct {
 
 	// Redis is the image tag for the Container
 	// +operator-sdk:csv:customresourcedefinitions:type=spec,displayName="Authorization Redis Container Image"
+	// +kubebuilder:validation:Pattern=`^[a-zA-Z0-9._/:@+-]*$`
 	Redis string `json:"redis,omitempty" yaml:"redis,omitempty"`
 
 	// Commander is the image tag for the Container
 	// +operator-sdk:csv:customresourcedefinitions:type=spec,displayName="Authorization Commander Container Image"
+	// +kubebuilder:validation:Pattern=`^[a-zA-Z0-9._/:@+-]*$`
 	Commander string `json:"commander,omitempty" yaml:"commander,omitempty"`
 
-	// Opa is the image tag for the Container
+	// Opa is the image tag for the Container.
+	// This field is deprecated and ignored for authorization v2.7.0 and later, which evaluate
+	// policies in-process; it is only used by earlier versions and will be removed in a future release.
 	// +operator-sdk:csv:customresourcedefinitions:type=spec,displayName="Authorization Opa Container Image"
+	// +kubebuilder:validation:Pattern=`^[a-zA-Z0-9._/:@+-]*$`
 	Opa string `json:"opa,omitempty" yaml:"opa,omitempty"`
 
-	// OpaKubeMgmt is the image tag for the Container
+	// OpaKubeMgmt is the image tag for the Container.
+	// This field is deprecated and ignored for authorization v2.7.0 and later, which evaluate
+	// policies in-process; it is only used by earlier versions and will be removed in a future release.
 	// +operator-sdk:csv:customresourcedefinitions:type=spec,displayName="Authorization Opa Kube Management Container Image"
+	// +kubebuilder:validation:Pattern=`^[a-zA-Z0-9._/:@+-]*$`
 	OpaKubeMgmt string `json:"opaKubeMgmt,omitempty" yaml:"opaKubeMgmt,omitempty"`
 
 	// Hostname is the authorization proxy server hostname
@@ -1055,8 +1079,9 @@ type ConjurConfigPath struct {
 
 // CSIDriverSpec struct
 type CSIDriverSpec struct {
-	FSGroupPolicy   string `json:"fSGroupPolicy,omitempty" yaml:"fSGroupPolicy,omitempty"`
-	StorageCapacity bool   `json:"storageCapacity,omitempty" yaml:"storageCapacity"`
+	FSGroupPolicy string `json:"fSGroupPolicy,omitempty" yaml:"fSGroupPolicy,omitempty"`
+	// StorageCapacity is a pointer so that an explicit false is preserved when the CR is serialized.
+	StorageCapacity *bool `json:"storageCapacity,omitempty" yaml:"storageCapacity,omitempty"`
 }
 
 // Vault is the configuration for a vault instance struct

@@ -1,0 +1,18 @@
+# Copyright © 2026 Dell Inc. or its subsidiaries. All Rights Reserved.
+#
+# Kustomize root for the authorization-boundary policy (vanilla Kubernetes base).
+#
+# This is intentionally NOT part of config/install: that root sets a namePrefix, which
+# would rename these cluster-scoped objects and break the operator's lookup of the policy
+# by its exact name. The policy also needs Kubernetes 1.30+ (ValidatingAdmissionPolicy GA),
+# so it must stay opt-in rather than break installs on older clusters.
+#
+# Build:  kustomize build config/authorization-boundary-policy/base
+# Static: make static-policy  (writes deploy/authorization-boundary-policy.yaml)
+#
+# The operator-ServiceAccount exclusion in policy-k8s.yaml carries the placeholders
+# <OPERATOR_NAMESPACE> and <OPERATOR_SA_NAME>. This build leaves them unresolved;
+# `make static-policy` substitutes them (defaults: dell-csm-operator and
+# dell-csm-operator-manager-service-account). See README.md in this directory.
+resources:
+  - policy-k8s.yaml

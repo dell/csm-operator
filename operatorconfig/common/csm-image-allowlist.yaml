@@ -24,14 +24,15 @@
 #
 # To add a private registry (e.g., for air-gapped deployments), add it
 # to the allowedRegistries list below and apply this ConfigMap to the
-# operator namespace (dell-csm-operator):
+# namespace where the operator is installed:
 #
-#   kubectl apply -f csm-image-allowlist.yaml -n dell-csm-operator
+#   kubectl apply -f csm-image-allowlist.yaml
 #
 apiVersion: v1
 kind: ConfigMap
 metadata:
   name: csm-image-allowlist
+  # Update the namespace below to point to the namespace where Dell CSM operator is installed before applying. dell-csm-operator is the default namespace where Dell CSM operator is typically installed.
   namespace: dell-csm-operator
 data:
   allowlist.yaml: |-

@@ -84,8 +84,13 @@ powerscale:
   POWERSCALE_CLUSTER: ""       # Isilon-System-Name
   POWERSCALE_USER: ""          # root
   POWERSCALE_PASS: ""          # Password123!
+  POWERSCALE_ZONE_USER: ""     # account scoped to POWERSCALE_ACCESS_ZONE for zone-aware snapshot E2E tests
+  POWERSCALE_ZONE_PASS: ""     # password of the zone-scoped account
+  POWERSCALE_ZONE_ENDPOINT: "" # optional: IP/FQDN in POWERSCALE_ACCESS_ZONE's network where the zone-scoped account can sign in to PAPI; defaults to POWERSCALE_ENDPOINT
   POWERSCALE_ENDPOINT: ""      # 1.1.1.1 (do not include https://)
   POWERSCALE_PORT: ""          # 8080
+  POWERSCALE_ACCESS_ZONE: ""   # tenant access zone for zone-aware snapshot E2E tests, e.g. tenant-a
+  POWERSCALE_ZONE_ISI_PATH: ""  # zone-backed CSI path for zone-aware snapshot E2E tests, e.g. /ifs/tenant-a/csi
   POWERSCALE_SHARED_EXPORT_PATH: ""  # /ifs/data/csi/shared-export (for directory-backed volumes)
 
 powerscale-auth:

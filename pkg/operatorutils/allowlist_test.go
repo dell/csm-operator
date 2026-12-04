@@ -88,6 +88,21 @@ func TestNormalizeImageRef(t *testing.T) {
 			expected: "docker.io/library/redis:8.4.0-alpine",
 		},
 		{
+			name:     "docker.io official image without library",
+			input:    "docker.io/redis@sha256:ef216d85ec44f4fdf7c0e6df2d1757a4734ed32fbb278cabd3181b5a27353b79",
+			expected: "docker.io/library/redis@sha256:ef216d85ec44f4fdf7c0e6df2d1757a4734ed32fbb278cabd3181b5a27353b79",
+		},
+		{
+			name:     "index.docker.io official image",
+			input:    "index.docker.io/redis:8.4.0-alpine",
+			expected: "docker.io/library/redis:8.4.0-alpine",
+		},
+		{
+			name:     "docker.io user image unchanged",
+			input:    "docker.io/openpolicyagent/opa:0.70.0",
+			expected: "docker.io/openpolicyagent/opa:0.70.0",
+		},
+		{
 			name:     "attacker image",
 			input:    "attacker/evil:tag",
 			expected: "docker.io/attacker/evil:tag",
@@ -297,6 +312,91 @@ func TestCollectUserSuppliedImages(t *testing.T) {
 	assert.Equal(t, 5, len(images))
 	assert.Contains(t, images, "spec.driver.common.image")
 	assert.Equal(t, "attacker/evil:tag", images["spec.driver.common.image"])
+}
+
+func makeAuthServerCR(comp csmv1.ContainerTemplate) *csmv1.ContainerStorageModule {
+	comp.Name = "proxy-server"
+	return &csmv1.ContainerStorageModule{
+		Spec: csmv1.ContainerStorageModuleSpec{
+			Version: "v1.18.0",
+			Modules: []csmv1.Module{
+				{
+					Name:       csmv1.AuthorizationServer,
+					Enabled:    true,
+					Components: []csmv1.ContainerTemplate{comp},
+				},
+			},
+		},
+	}
+}
+
+func TestCollectUserSuppliedImages_AuthorizationServer(t *testing.T) {
+	cr := makeAuthServerCR(csmv1.ContainerTemplate{
+		ProxyService:            "evil.example.com/proxy:1",
+		TenantService:           "evil.example.com/tenant:1",
+		RoleService:             "evil.example.com/role:1",
+		StorageService:          "evil.example.com/storage:1",
+		AuthorizationController: "evil.example.com/controller:1",
+		Redis:                   "evil.example.com/redis:1",
+		Commander:               "evil.example.com/commander:1",
+		Opa:                     "evil.example.com/opa:1",
+		OpaKubeMgmt:             "evil.example.com/kube-mgmt:1",
+	})
+
+	images := collectUserSuppliedImages(cr)
+
+	assert.Equal(t, 9, len(images))
+	assert.Equal(t, "evil.example.com/role:1",
+		images["spec.modules[0].components[0].roleService (authorization-proxy-server/proxy-server)"])
+}
+
+// TestValidateImageOverrides_AuthorizationServerDenied ensures every authorization
+// proxy server image field is validated against the allowlist.
+func TestValidateImageOverrides_AuthorizationServerDenied(t *testing.T) {
+	const evil = "attacker.example.com/evil:1"
+	tests := []struct {
+		field string
+		comp  csmv1.ContainerTemplate
+	}{
+		{"proxyService", csmv1.ContainerTemplate{ProxyService: evil}},
+		{"tenantService", csmv1.ContainerTemplate{TenantService: evil}},
+		{"roleService", csmv1.ContainerTemplate{RoleService: evil}},
+		{"storageService", csmv1.ContainerTemplate{StorageService: evil}},
+		{"authorizationController", csmv1.ContainerTemplate{AuthorizationController: evil}},
+		{"redis", csmv1.ContainerTemplate{Redis: evil}},
+		{"commander", csmv1.ContainerTemplate{Commander: evil}},
+		{"opa", csmv1.ContainerTemplate{Opa: evil}},
+		{"opaKubeMgmt", csmv1.ContainerTemplate{OpaKubeMgmt: evil}},
+	}
+
+	allowlist := &ImageAllowlistConfig{AllowedRegistries: defaultAllowedRegistries}
+	for _, tt := range tests {
+		t.Run(tt.field, func(t *testing.T) {
+			err := ValidateImageOverrides(context.Background(), makeAuthServerCR(tt.comp), allowlist)
+			assert.Error(t, err)
+			assert.Contains(t, err.Error(), tt.field)
+			assert.Contains(t, err.Error(), evil)
+		})
+	}
+}
+
+// TestValidateImageOverrides_AuthorizationServerDefaultsAllowed ensures the images
+// shipped in Dell samples pass the built-in allowlist.
+func TestValidateImageOverrides_AuthorizationServerDefaultsAllowed(t *testing.T) {
+	cr := makeAuthServerCR(csmv1.ContainerTemplate{
+		ProxyService:            "quay.io/dell/container-storage-modules/csm-authorization-proxy:v2.7.0",
+		TenantService:           "quay.io/dell/container-storage-modules/csm-authorization-tenant:v2.7.0",
+		RoleService:             "quay.io/dell/container-storage-modules/csm-authorization-role:v2.7.0",
+		StorageService:          "quay.io/dell/container-storage-modules/csm-authorization-storage:v2.7.0",
+		AuthorizationController: "quay.io/dell/container-storage-modules/csm-authorization-controller:v2.7.0",
+		Redis:                   "docker.io/redis@sha256:ef216d85ec44f4fdf7c0e6df2d1757a4734ed32fbb278cabd3181b5a27353b79",
+		Commander:               "rediscommander/redis-commander:latest",
+		Opa:                     "docker.io/openpolicyagent/opa:0.70.0",
+		OpaKubeMgmt:             "openpolicyagent/kube-mgmt:11.0.14",
+	})
+
+	allowlist := &ImageAllowlistConfig{AllowedRegistries: defaultAllowedRegistries}
+	assert.NoError(t, ValidateImageOverrides(context.Background(), cr, allowlist))
 }
 
 func TestValidateImageOverrides_AllAllowed(t *testing.T) {

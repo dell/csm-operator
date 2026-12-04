@@ -39,17 +39,10 @@ spec:
         - name: proxy-server
           # enable: Enable/Disable csm-authorization proxy server
           enabled: true
-          proxyService: quay.io/dell/container-storage-modules/csm-authorization-proxy:nightly
           proxyServiceReplicas: 1
-          tenantService: quay.io/dell/container-storage-modules/csm-authorization-tenant:nightly
           tenantServiceReplicas: 1
-          roleService: quay.io/dell/container-storage-modules/csm-authorization-role:nightly
           roleServiceReplicas: 1
-          storageService: quay.io/dell/container-storage-modules/csm-authorization-storage:nightly
           storageServiceReplicas: 1
-          opa: docker.io/openpolicyagent/opa:0.70.0
-          opaKubeMgmt: docker.io/openpolicyagent/kube-mgmt:11.0.14
-          authorizationController: quay.io/dell/container-storage-modules/csm-authorization-controller:nightly
           authorizationControllerReplicas: 1
           leaderElection: true
           # controllerReconcileInterval: interval for the authorization controllers to reconcile with Redis.
@@ -99,8 +92,6 @@ spec:
               redisUsernameKey: ""
               # Key in the secret that stores the Redis password.
               redisPasswordKey: ""
-          redis: redis:8.10.1-alpine
-          commander: rediscommander/redis-commander:latest
           redisName: redis-csm
           redisCommander: rediscommander
           sentinel: sentinel

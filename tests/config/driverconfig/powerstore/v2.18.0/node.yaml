@@ -162,6 +162,8 @@ spec:
               value: /powerstore-config-params/driver-config-params.yaml
             - name: GOPOWERSTORE_DEBUG
               value: "false"
+            - name: X_CSI_POWERSTORE_ZONE_TOPOLOGY_KEY
+              value: "<X_CSI_POWERSTORE_ZONE_TOPOLOGY_KEY>"
             - name: X_CSI_HEALTH_MONITOR_ENABLED
               value: "<X_CSI_HEALTH_MONITOR_ENABLED>"
           volumeMounts:

@@ -174,7 +174,13 @@ function installImageAllowlist() {
   echo "Installing or updating csm-image-allowlist ConfigMap..."
   local ALLOWLIST_PATH="testfiles/common-templates/cm-allowed-images.yaml"
   if [[ -f "$ALLOWLIST_PATH" ]]; then
-    kubectl apply -f "$ALLOWLIST_PATH"
+    local operator_namespace="${OPERATOR_NAMESPACE:-dell-csm-operator}"
+    if ! grep -qF 'namespace: dell-csm-operator' "$ALLOWLIST_PATH"; then
+      echo "Error: $ALLOWLIST_PATH is missing the default operator namespace"
+      return 1
+    fi
+    sed "s|namespace: dell-csm-operator|namespace: ${operator_namespace}|" \
+      "$ALLOWLIST_PATH" | kubectl apply -f -
   else
     echo "Warning: cm-allowed-images.yaml not found at $ALLOWLIST_PATH, skipping"
   fi
@@ -966,12 +972,6 @@ if grep -qi "mtls" "$E2E_SCENARIOS_FILE"; then
     configureMTLSEnvironment
   fi
 fi
-
-# Ensure the baseline csm-images ConfigMap is present so that nightly image
-# overrides are available for the latest version. This self-heals from a
-# previous run that may have failed before its "Restore ConfigMap" cleanup step.
-echo "Applying baseline csm-images ConfigMap..."
-kubectl apply -f testfiles/common-templates/csm-images-baseline.yaml
 
 if [[ $CHECK_PREREQUISITES_ONLY == "true" ]]; then
   echo "Skipping tests because check prerequisites only was requested."

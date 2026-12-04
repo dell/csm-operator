@@ -16,6 +16,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"path/filepath"
 	"reflect"
 	"regexp"
 	"strings"
@@ -38,6 +39,9 @@ const (
 
 	// PowerFlexConfigParamsVolumeMount -
 	PowerFlexConfigParamsVolumeMount = "vxflexos-config-params"
+
+	// PowerFlexNVMeCLIVolume - node volume exposing the host directory of X_CSI_NVME_CLI_PATH
+	PowerFlexNVMeCLIVolume = "nvmeconfigpath"
 
 	// PowerFlexConfigVolumeMount -
 	PowerFlexConfigVolumeMount = "vxflexos-config"
@@ -473,6 +477,31 @@ func GetHostDrvCfgPath(cr csmv1.ContainerStorageModule) string {
 	return SdcDrvCfgPath
 }
 
+// GetNVMeCLIHostDir returns the host directory of X_CSI_NVME_CLI_PATH from spec.driver.node.envs,
+// or "" when unset, not absolute, directly under the host root (never host-mountable; rejected
+// by ValidateNVMeCLIPath), or already covered by the default sbin mounts.
+func GetNVMeCLIHostDir(cr csmv1.ContainerStorageModule) string {
+	if cr.Spec.Driver.Node == nil {
+		return ""
+	}
+	nvmeCLIPath := ""
+	for _, env := range cr.Spec.Driver.Node.Envs {
+		if env.Name == CsiNVMeCLIPath {
+			nvmeCLIPath = env.Value
+		}
+	}
+	nvmeCLIPath = strings.TrimSpace(nvmeCLIPath)
+	if nvmeCLIPath == "" || !filepath.IsAbs(nvmeCLIPath) {
+		return ""
+	}
+	switch nvmeCLIHostDir := filepath.Dir(filepath.Clean(nvmeCLIPath)); nvmeCLIHostDir {
+	case "/", "/sbin", "/usr/sbin", "/usr/local/sbin":
+		return ""
+	default:
+		return nvmeCLIHostDir
+	}
+}
+
 // ModifyPowerflexCR - Set environment variables provided in CR
 func ModifyPowerflexCR(yamlString string, cr csmv1.ContainerStorageModule, fileType string) string {
 	sdcEnabled := "true"
@@ -645,9 +674,10 @@ func ModifyPowerflexCR(yamlString string, cr csmv1.ContainerStorageModule, fileT
 		yamlString = SubstituteEnvVar(yamlString, CsiSpaceReclamationSchedule, spaceReclamationSchedule)
 		yamlString = SubstituteEnvVar(yamlString, CsiSpaceReclamationMaxConcurrent, spaceReclamationMaxConcurrent)
 		yamlString = SubstituteEnvVar(yamlString, CsiSpaceReclamationTimeOut, spaceReclamationTimeOut)
+		yamlString = SubstituteEnvVar(yamlString, CsiNVMeCLIPath, GetNVMeCLIHostDir(cr))
 
 	case "CSIDriverSpec":
-		if cr.Spec.Driver.CSIDriverSpec != nil && cr.Spec.Driver.CSIDriverSpec.StorageCapacity {
+		if cr.Spec.Driver.CSIDriverSpec != nil && cr.Spec.Driver.CSIDriverSpec.StorageCapacity != nil && *cr.Spec.Driver.CSIDriverSpec.StorageCapacity {
 			storageCapacity = "true"
 		}
 		yamlString = strings.ReplaceAll(yamlString, CsiStorageCapacityEnabled, storageCapacity)

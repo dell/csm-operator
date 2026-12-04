@@ -171,13 +171,9 @@ func ModifyUnityCR(yamlString string, cr csmv1.ContainerStorageModule, fileType 
 		yamlString = strings.ReplaceAll(yamlString, UnityDebug, debug)
 		yamlString = strings.ReplaceAll(yamlString, UnityHTTP, showHTTP)
 	case "CSIDriverSpec":
-		// Note: StorageCapacity is a bool with omitempty. Go's zero-value for bool is false,
-		// so we cannot distinguish between "user omitted the field" and "user explicitly set false"
-		// without changing the type to *bool. The chosen behavior is: default to "true" (matching
-		// the pre-placeholder hardcoded template), and only override to "false" when the user sets
-		// csiDriverSpec.storageCapacity: false explicitly. Users who set a csiDriverSpec block
-		// without specifying storageCapacity must include storageCapacity: true to preserve the default.
-		if cr.Spec.Driver.CSIDriverSpec != nil && !cr.Spec.Driver.CSIDriverSpec.StorageCapacity {
+		// StorageCapacity is a *bool: nil (omitted) keeps the default "true" (matching the
+		// pre-placeholder hardcoded template) and only an explicit false overrides it.
+		if cr.Spec.Driver.CSIDriverSpec != nil && cr.Spec.Driver.CSIDriverSpec.StorageCapacity != nil && !*cr.Spec.Driver.CSIDriverSpec.StorageCapacity {
 			storageCapacity = "false"
 		}
 		yamlString = strings.ReplaceAll(yamlString, CsiStorageCapacityEnabled, storageCapacity)

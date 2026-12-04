@@ -302,7 +302,9 @@ func TestCSIAddonsReplicationInjectDeployment(t *testing.T) {
 				assert.Nil(t, result)
 			} else {
 				assert.NoError(t, err)
-				assert.NotNil(t, result)
+				if !assert.NotNil(t, result) {
+					return
+				}
 				found := false
 				for _, c := range result.Spec.Template.Spec.Containers {
 					if c.Name != nil && *c.Name == CSIAddonsSideCarName {

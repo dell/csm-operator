@@ -34,6 +34,37 @@ import (
 	"sigs.k8s.io/yaml"
 )
 
+// nvmeCLIHostRootMessage is the operator and Helm wording for a host-root path rejected by
+// the PowerFlex node DaemonSet.
+const nvmeCLIHostRootMessage = "the nvme-cli binary must be in a subdirectory, not directly under the host root (/); " +
+	"mounting / would expose the whole host filesystem. Example: /opt/nvme-cli/nvme"
+
+// ValidateNVMeCLIPath rejects a configured nvme-cli path whose parent directory is the host
+// root. Reconciliation fails with a clear message instead of rendering a DaemonSet that
+// host-mounts /.
+//
+// PowerFlex only. PowerStore and PowerMax already mount the whole host filesystem at
+// /noderoot, so a host-root path needs no extra volume there and nothing is rejected.
+func ValidateNVMeCLIPath(cr csmv1.ContainerStorageModule) error {
+	if cr.Spec.Driver.CSIDriverType != "powerflex" || cr.Spec.Driver.Node == nil {
+		return nil
+	}
+	nvmeCLIPath := ""
+	for _, env := range cr.Spec.Driver.Node.Envs {
+		if env.Name == CsiNVMeCLIPath {
+			nvmeCLIPath = env.Value
+		}
+	}
+	nvmeCLIPath = strings.TrimSpace(nvmeCLIPath)
+	if nvmeCLIPath == "" || !filepath.IsAbs(nvmeCLIPath) {
+		return nil
+	}
+	if filepath.Dir(filepath.Clean(nvmeCLIPath)) == "/" {
+		return fmt.Errorf("%s %q is not supported: %s", CsiNVMeCLIPath, nvmeCLIPath, nvmeCLIHostRootMessage)
+	}
+	return nil
+}
+
 func recordMatchedContainerImage(matched *operatorutils.VersionSpec, containerName, image string) {
 	if matched == nil || containerName == "" || image == "" {
 		return
@@ -46,6 +77,7 @@ func recordMatchedContainerImage(matched *operatorutils.VersionSpec, containerNa
 
 var defaultVolumeConfigName = map[csmv1.DriverType]string{
 	csmv1.PowerScaleName: "isilon-configs",
+	csmv1.PowerStore:     PowerStoreConfigVolumeMount,
 }
 
 const (
@@ -83,7 +115,19 @@ const (
 
 	// CsiSpaceReclamationTimeOut - Space Reclamation Timeout
 	CsiSpaceReclamationTimeOut = "X_CSI_SPACE_RECLAMATION_TIMEOUT"
+
+	// CsiNVMeCLIPath - Absolute nvme-cli binary path for the node driver container
+	CsiNVMeCLIPath = "X_CSI_NVME_CLI_PATH"
 )
+
+// dropEmptyEnv removes name from envs when its value is empty or whitespace-only, so an
+// optional variable declared in a template is absent unless the CR sets it.
+func dropEmptyEnv(envs []acorev1.EnvVarApplyConfiguration, name string) []acorev1.EnvVarApplyConfiguration {
+	return slices.DeleteFunc(envs, func(e acorev1.EnvVarApplyConfiguration) bool {
+		return e.Name != nil && *e.Name == name && e.ValueFrom == nil &&
+			(e.Value == nil || strings.TrimSpace(*e.Value) == "")
+	})
+}
 
 func EnvToPlaceholder(envName string) string {
 	return "<" + envName + ">"
@@ -215,6 +259,7 @@ func GetController(ctx context.Context, cr csmv1.ContainerStorageModule, operato
 		}
 	}
 
+	useOperatorSidecarImages := operatorutils.UseOperatorSidecarImages(string(driverName), version, operatorConfig)
 	containers := controllerYAML.Deployment.Spec.Template.Spec.Containers
 	newcontainers := make([]acorev1.ContainerApplyConfiguration, 0)
 	for i, c := range containers {
@@ -282,7 +327,9 @@ func GetController(ctx context.Context, cr csmv1.ContainerStorageModule, operato
 			}
 		}
 		if !removeContainer {
-			operatorutils.ReplaceAllContainerImageApply(operatorConfig.K8sVersion, &c)
+			if useOperatorSidecarImages {
+				operatorutils.ReplaceAllContainerImageApply(operatorConfig.K8sVersion, &c)
+			}
 			// Skip UpdateSideCarApply for the driver container — its image was
 			// already resolved above (ConfigMap / CustomRegistry / Default).
 			// Running it again would double-resolve the image, which corrupts
@@ -432,6 +479,10 @@ func SetDriverMetricsPort(driverType csmv1.DriverType, cr csmv1.ContainerStorage
 // GetNode get node yaml
 func GetNode(ctx context.Context, cr csmv1.ContainerStorageModule, operatorConfig operatorutils.OperatorConfig, driverType csmv1.DriverType, filename string, ct client.Client, matched operatorutils.VersionSpec) (*operatorutils.NodeYAML, error) {
 	log := logger.GetLogger(ctx)
+	if err := ValidateNVMeCLIPath(cr); err != nil {
+		log.Errorw("GetNode failed", "Error", err.Error())
+		return nil, err
+	}
 	version, err := operatorutils.GetVersion(ctx, &cr, operatorConfig)
 	if err != nil {
 		return nil, err
@@ -513,6 +564,7 @@ func GetNode(ctx context.Context, cr csmv1.ContainerStorageModule, operatorConfi
 		}
 	}
 
+	useOperatorSidecarImages := operatorutils.UseOperatorSidecarImages(string(driverType), version, operatorConfig)
 	containers := nodeYaml.DaemonSetApplyConfig.Spec.Template.Spec.Containers
 	newcontainers := make([]acorev1.ContainerApplyConfiguration, 0)
 	for i, c := range containers {
@@ -543,7 +595,7 @@ func GetNode(ctx context.Context, cr csmv1.ContainerStorageModule, operatorConfi
 			if cr.Spec.Driver.Node != nil {
 				nodeEnvs = cr.Spec.Driver.Node.Envs
 			}
-			containers[i].Env = operatorutils.ReplaceAllApplyCustomEnvs(c.Env, commonEnvs, nodeEnvs)
+			containers[i].Env = dropEmptyEnv(operatorutils.ReplaceAllApplyCustomEnvs(c.Env, commonEnvs, nodeEnvs), CsiNVMeCLIPath)
 			c.Env = containers[i].Env
 
 			SetDriverMetrics(driverType, cr, &c)
@@ -574,7 +626,9 @@ func GetNode(ctx context.Context, cr csmv1.ContainerStorageModule, operatorConfi
 			}
 		}
 		if !removeContainer {
-			operatorutils.ReplaceAllContainerImageApply(operatorConfig.K8sVersion, &containers[i])
+			if useOperatorSidecarImages {
+				operatorutils.ReplaceAllContainerImageApply(operatorConfig.K8sVersion, &containers[i])
+			}
 			// Skip UpdateSideCarApply for the driver container — its image was
 			// already resolved above (ConfigMap / CustomRegistry / Default).
 			// Running it again would double-resolve the image, which corrupts
@@ -587,6 +641,10 @@ func GetNode(ctx context.Context, cr csmv1.ContainerStorageModule, operatorConfi
 	}
 
 	nodeYaml.DaemonSetApplyConfig.Spec.Template.Spec.Containers = newcontainers
+
+	if cr.Spec.Driver.CSIDriverType == "powerflex" && GetNVMeCLIHostDir(cr) == "" {
+		_ = RemoveVolume(&nodeYaml.DaemonSetApplyConfig, PowerFlexNVMeCLIVolume)
+	}
 
 	var updatedCr csmv1.ContainerStorageModule
 	if cr.Spec.Driver.CSIDriverType == "powerflex" {
@@ -613,7 +671,9 @@ func GetNode(ctx context.Context, cr csmv1.ContainerStorageModule, operatorConfi
 	}
 
 	for i := range initcontainers {
-		operatorutils.ReplaceAllContainerImageApply(operatorConfig.K8sVersion, &initcontainers[i])
+		if useOperatorSidecarImages {
+			operatorutils.ReplaceAllContainerImageApply(operatorConfig.K8sVersion, &initcontainers[i])
+		}
 		operatorutils.UpdateInitContainerApply(ctx, updatedCr.Spec.Driver.InitContainers, &initcontainers[i], cr, matched)
 		// mdm-container is exclusive to powerflex driver deamonset, will use the driver image as an init container
 		if *initcontainers[i].Name == "mdm-container" {

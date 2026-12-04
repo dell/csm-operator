@@ -11,6 +11,8 @@ parameters:
   storagePool: REPLACE_POOL
   thinProvisioned: "true"
   tieringPolicy: "0"
+  # Optional: set this only when explicitly requesting XFS V4 on a V4-capable node
+  # xfsFormatVersion: "v4"
   # If this is changed from NFS, be sure to update the ephemeral.properties file to match
   protocol: "NFS"
   nasServer: "REPLACE_NAS"

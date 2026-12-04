@@ -19,7 +19,7 @@ metadata:
   name: powerstore
   namespace: powerstore
 spec:
-  version: v1.18.3
+  version: v1.19.0
   driver:
     csiDriverType: "powerstore"
     csiDriverSpec:
@@ -377,6 +377,17 @@ spec:
         # Default Value: "false"
         - name: X_CSI_POWERSTORE_NFS_AUTO_SELECT
           value: "false"
+        # X_CSI_POWERSTORE_ZONE_TOPOLOGY_KEY: the Kubernetes topology label key used to extract zone
+        # information from node topology segments and AccessibilityRequirements for dedicated-system
+        # zone provisioning (ER-K8S-BR88942-001-powerstore-multi-az-single-storageclass).
+        # Default Value: "topology.kubernetes.io/zone"
+        - name: X_CSI_POWERSTORE_ZONE_TOPOLOGY_KEY
+          value: "topology.kubernetes.io/zone"
+        # X_CSI_CAPACITY_POLL_INTERVAL: how often the controller polls each PowerStore system for
+        # available capacity to drive zone-pool selection (ER-K8S-BR88942-001, FR-3, Q12).
+        # Valid Go duration values, e.g. "30s", "2m", "5m". Default: "5m".
+        - name: X_CSI_CAPACITY_POLL_INTERVAL
+          value: "5m"
       # nodeSelector: Define node selection constraints for controller pods.
       # For the pod to be eligible to run on a node, the node must have each
       # of the indicated key-value pairs as labels.
@@ -408,6 +419,12 @@ spec:
         # Default Value: "false"
         - name: X_CSI_POWERSTORE_NFS_AUTO_SELECT
           value: "false"
+        # X_CSI_POWERSTORE_ZONE_TOPOLOGY_KEY: the Kubernetes topology label key used to extract zone
+        # information from node topology segments and AccessibilityRequirements for dedicated-system
+        # zone provisioning (ER-K8S-BR88942-001-powerstore-multi-az-single-storageclass).
+        # Default Value: "topology.kubernetes.io/zone"
+        - name: X_CSI_POWERSTORE_ZONE_TOPOLOGY_KEY
+          value: "topology.kubernetes.io/zone"
         # X_CSI_HEALTH_MONITOR_ENABLED: Enable/Disable health monitor of CSI volumes from node plugin - volume usage
         # Allowed values:
         #   true: enable checking of health condition of CSI volumes
@@ -441,6 +458,17 @@ spec:
         # Default value: 120s
         - name: X_CSI_VOLUME_DISCONNECT_TIMEOUT_SECONDS
           value: "120s"
+        # X_CSI_NVME_CLI_PATH: Absolute path to the nvme-cli binary on the worker nodes, used for NVMe/TCP and NVMe/FC.
+        # Set this on hosts where nvme-cli is not at a default location, for example immutable
+        # operating systems such as Talos, Flatcar, or Bottlerocket.
+        # When set, it is checked before the defaults (/sbin/nvme, /usr/sbin/nvme, /usr/local/sbin/nvme).
+        # The path must be absolute and point to a regular executable file (not a symlink or directory).
+        # Relative paths and paths containing ".." are rejected and NVMe operations are disabled.
+        # Leave empty, or remove this entry, to use the default paths.
+        # Examples: /usr/local/bin/nvme, /opt/nvme-cli/nvme
+        # Default value: ""
+        - name: X_CSI_NVME_CLI_PATH
+          value: ""
       # nodeSelector: Define node selection constraints for node pods.
       # For the pod to be eligible to run on a node, the node must have each
       # of the indicated key-value pairs as labels.

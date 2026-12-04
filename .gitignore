@@ -39,6 +39,9 @@ tests/e2e/array-info.yaml
 # E2E test artifacts
 tests/e2e/e2e-junit-report.xml
 tests/e2e/temp/
+# Runtime-generated csm-images ConfigMap fixtures
+tests/e2e/testfiles/common-templates/cm-sidecars-only.yaml
+tests/e2e/testfiles/common-templates/csm-images*.yaml
 
 # Ignore workspace file
 *code-workspace

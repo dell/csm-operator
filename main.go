@@ -303,6 +303,51 @@ var flags struct {
 	zapOpts                crzap.Options
 }
 
+// checkAuthzBoundaryPolicyAtStartup logs the state of the authorization-boundary
+// ValidatingAdmissionPolicy once at startup, so the cluster is never silently unprotected:
+// a Warn when the policy is not installed, and a Warn when its operator-ServiceAccount
+// exclusion does not name operatorNamespace (a policy rendered for another namespace).
+// Best-effort and advisory; never fatal. The reconciler additionally raises a Warning
+// Event on each CR when the policy is missing (see csm_controller.go). On OpenShift it also
+// warns when the OpenShift overlay policy (privileged-SCC check) is missing.
+func checkAuthzBoundaryPolicyAtStartup(ctx context.Context, log *zap.SugaredLogger, k8sClient kubernetes.Interface, operatorNamespace string, isOpenShift bool) {
+	state, exclusionMatches, err := operatorutils.CheckAuthzBoundaryPolicyExclusion(ctx, k8sClient, operatorNamespace)
+	switch state {
+	case operatorutils.AuthzBoundaryPolicyPresent:
+		if !exclusionMatches {
+			log.Warnw("authorization-boundary ValidatingAdmissionPolicy does not exclude a ServiceAccount in the operator namespace; "+
+				"the operator's own ContainerStorageModule spec updates will be evaluated against the policy. "+
+				"Re-render the policy with 'make static-policy OPERATOR_NAMESPACE=<namespace> OPERATOR_SA_NAME=<serviceaccount>' "+
+				"(see config/authorization-boundary-policy/README.md)",
+				"policy", operatorutils.AuthzBoundaryPolicyName,
+				"condition", operatorutils.AuthzBoundaryExclusionConditionName,
+				"operatorNamespace", operatorNamespace)
+			return
+		}
+		if isOpenShift {
+			switch ocpState, _ := operatorutils.CheckAuthzBoundaryOCPPolicy(ctx, k8sClient); ocpState {
+			case operatorutils.AuthzBoundaryPolicyMissing:
+				log.Warnw(operatorutils.AuthzBoundaryOCPPolicyMissingMessage, "policy", operatorutils.AuthzBoundaryOCPPolicyName)
+				return
+			case operatorutils.AuthzBoundaryPolicyNotEnforced:
+				log.Warnw(operatorutils.AuthzBoundaryOCPPolicyNotEnforcedMessage, "policy", operatorutils.AuthzBoundaryOCPPolicyName)
+				return
+			}
+		}
+		log.Infow("authorization-boundary ValidatingAdmissionPolicy is present", "policy", operatorutils.AuthzBoundaryPolicyName)
+	case operatorutils.AuthzBoundaryPolicyMissing:
+		log.Warnw(operatorutils.AuthzBoundaryPolicyMissingMessage, "policy", operatorutils.AuthzBoundaryPolicyName)
+	case operatorutils.AuthzBoundaryPolicyNotEnforced:
+		log.Warnw(operatorutils.AuthzBoundaryPolicyNotEnforcedMessage, "policy", operatorutils.AuthzBoundaryPolicyName)
+	default:
+		errMsg := ""
+		if err != nil {
+			errMsg = err.Error()
+		}
+		log.Infow("could not verify authorization-boundary ValidatingAdmissionPolicy presence", "policy", operatorutils.AuthzBoundaryPolicyName, "error", errMsg)
+	}
+}
+
 func main() {
 	opts := initFlags()
 
@@ -391,6 +436,8 @@ func main() {
 		osExit(1)
 		return
 	}
+
+	checkAuthzBoundaryPolicyAtStartup(context.Background(), log, k8sClient, operatorutils.GetOperatorNamespace(), operatorConfig.IsOpenShift)
 
 	setupLog.Info("starting manager")
 	if err := mgr.Start(setupSignalHandler()); err != nil {

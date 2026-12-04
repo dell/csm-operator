@@ -22,6 +22,8 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"reflect"
+	"regexp"
 	"strconv"
 	"strings"
 
@@ -39,6 +41,7 @@ import (
 	rbacv1 "k8s.io/api/rbac/v1"
 	storagev1 "k8s.io/api/storage/v1"
 	apiextv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
+	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	k8serror "k8s.io/apimachinery/pkg/api/errors"
 	k8smeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -296,6 +299,44 @@ func UpdateContainerApply(ctx context.Context, toBeApplied []csmv1.ContainerTemp
 	}
 }
 
+// UseOperatorSidecarImages reports whether the operator-wide sidecar image set
+// (driverconfig/common/sidecar-images.yaml) should replace the sidecar images
+// pinned in the versioned driver templates.
+//
+// The operator-wide set always tracks the newest release. Applying it to a CR
+// that still targets an older driver config version would roll that CR's pods
+// to newer sidecars merely because the operator binary was upgraded, before
+// spec.version was changed. For such CRs the sidecar images pinned in the
+// versioned template are kept. Whenever the driver config version or the
+// release data cannot be resolved, the operator-wide set is applied.
+func UseOperatorSidecarImages(driverType, driverConfigVersion string, op OperatorConfig) bool {
+	if driverType == string(csmv1.PowerScale) {
+		driverType = string(csmv1.PowerScaleName)
+	}
+	if driverType == "" || driverConfigVersion == "" {
+		return true
+	}
+	info, err := version.Load(filepath.Join(op.ConfigDirectory, "common", "csm-releases.yaml"))
+	if err != nil {
+		return true
+	}
+	latest, err := version.ParseSemver(info.ConfigVersionAtIndex(driverType, 0))
+	if err != nil {
+		return true
+	}
+	current, err := version.ParseSemver(driverConfigVersion)
+	if err != nil {
+		return true
+	}
+	if current.Major != latest.Major {
+		return current.Major > latest.Major
+	}
+	if current.Minor != latest.Minor {
+		return current.Minor > latest.Minor
+	}
+	return current.Patch >= latest.Patch
+}
+
 // ReplaceAllContainerImageApply -
 func ReplaceAllContainerImageApply(img K8sImagesConfig, c *acorev1.ContainerApplyConfiguration) {
 	switch *c.Name {
@@ -403,20 +444,142 @@ func ReplaceAllApplyCustomEnvs(driverEnv []acorev1.EnvVarApplyConfiguration,
 	return newEnv
 }
 
-// ReplaceAllArgs -
+// dangerousArgKeys is a denylist of container flag names that can load shared
+// objects, remote bundles, or alternate configuration — primitives that turn an
+// otherwise-benign operator-managed image into a file-write / plugin-load /
+// remote-fetch engine. None of these are legitimately supplied by a user through a
+// CR container's args, so CR-supplied occurrences are dropped before the merge.
+// The trusted template defaults are never filtered.
+//
+// Names are stored normalized (see normalizeFlagName): without leading dashes, so one
+// entry covers "-x", "--x" and "-x=v"/"--x=v"; lowercase for multi-character names.
+//
+// DEFENSE IN DEPTH, NOT A SECURITY BOUNDARY. A denylist cannot be complete: alternate flag
+// names and program-specific spellings are not covered. The primary controls
+// are the authorization-boundary ValidatingAdmissionPolicy and the image allowlist; a
+// per-container permitted-flag allow-list is the complete fix and is tracked as a follow-up.
+//
+// The filter runs for every container whose CR args are merged by ReplaceAllArgs: driver
+// sidecars and init containers, the authorization sidecar, and resiliency podmon. It is
+// deliberately global rather than scoped to OPA, Redis or nginx containers: the image allowlist
+// matches registries, not container names, so any of these containers can be re-imaged to an
+// OPA, Redis, nginx or OpenTelemetry collector image, and a container's name says nothing about
+// the image it runs. None of the shipped sidecar images defines these flags.
+var dangerousArgKeys = map[string]struct{}{
+	"loadmodule":  {}, // redis: load an arbitrary shared object (code exec)
+	"bundle":      {}, // opa: load policy bundle from an arbitrary source
+	"b":           {}, // opa: short form of --bundle
+	"set":         {}, // opa: inject config (services/plugins/remote URLs)
+	"c":           {}, // opa/nginx/redis: load an alternate config file/URL
+	"config-file": {}, // load an alternate config file
+	"g":           {}, // nginx: inject global directives (e.g. load_module)
+	"config":      {}, // otel-collector: --config loads file: and https: locations
+	"set-file":    {}, // opa: override config values from a file (same class as config-file)
+}
+
+// longFlagShape matches a single-dash LONG flag as Go's flag package and klog accept it
+// ("-csi-address", "-kube-api-qps"): letters, digits, '_' and '-'. Such a token is never
+// mistaken for an attached short value.
+var longFlagShape = regexp.MustCompile(`^-[A-Za-z0-9][A-Za-z0-9_-]*$`)
+
+// isAttachedShortFlag reports whether key is a single-dash token that starts with a denylisted
+// single-letter flag and carries its value attached ("-c/etc/x", "-bhttp://x", "-gpid /tmp/x;").
+// normalizeFlagName keeps such a token whole as the name, so it never matches the bare letter
+// in dangerousArgKeys, yet programs such as OPA and nginx accept the attached form. Tokens
+// shaped like a long flag (longFlagShape) are left alone so legitimate single-dash flags such
+// as "-csi-address" are not dropped. Residual gap: a letters-only attached value ("-cfoo") has
+// the same shape as a long flag and is not detected.
+func isAttachedShortFlag(key string) bool {
+	if len(key) < 3 || key[0] != '-' || key[1] == '-' {
+		return false
+	}
+	if _, bad := dangerousArgKeys[key[1:2]]; !bad {
+		return false
+	}
+	return !longFlagShape.MatchString(key)
+}
+
+// argKey returns the flag key of a container arg: the token before the first
+// '=' (e.g. "--feature-gates=X=true" -> "--feature-gates"). Args without '='
+// are their own key.
+func argKey(arg string) string {
+	return strings.SplitN(arg, "=", 2)[0]
+}
+
+// normalizeFlagName returns the comparable name of a flag key for denylist lookup:
+// leading dashes removed, and lowercased when it has more than one character. Single
+// letters keep their case because "-C" and "-c" are different flags in many CLIs.
+// ok is false when key is not a flag (no leading dash) or has no name, so a bare
+// positional token such as "c" is never mistaken for the "-c" flag.
+func normalizeFlagName(key string) (name string, ok bool) {
+	if !strings.HasPrefix(key, "-") {
+		return "", false
+	}
+	name = strings.TrimLeft(key, "-")
+	if name == "" {
+		return "", false
+	}
+	if len(name) > 1 {
+		name = strings.ToLower(name)
+	}
+	return name, true
+}
+
+// filterDangerousArgs drops CR-supplied args whose flag name is on the
+// dangerousArgKeys denylist, logging each dropped arg as a warning.
+//
+// Three spellings are handled. An attached short value ("-c/path") is one token and is dropped
+// whole. "--key=value" is one token and is dropped whole. For
+// "--key value" the flag and its value are separate tokens: the flag is dropped, and so
+// is the following token unless it starts with "-" (then it is a flag of its own and is
+// evaluated on its own). Otherwise the value would be left behind as a bare argument.
+func filterDangerousArgs(crArgs []string) []string {
+	kept := make([]string, 0, len(crArgs))
+	for i := 0; i < len(crArgs); i++ {
+		arg := crArgs[i]
+		key := argKey(arg)
+		name, isFlag := normalizeFlagName(key)
+		_, denied := dangerousArgKeys[name]
+		attached := isFlag && !denied && isAttachedShortFlag(key)
+		if !isFlag || !(denied || attached) {
+			kept = append(kept, arg)
+			continue
+		}
+		log := logger.GetLogger(context.Background())
+		log.Warnw("dropping disallowed container arg from CR", "arg", arg)
+		// an attached value is part of the token itself, so there is no separate value to drop
+		if !attached && key == arg && i+1 < len(crArgs) && !strings.HasPrefix(crArgs[i+1], "-") {
+			log.Warnw("dropping value of disallowed container arg from CR", "arg", arg, "value", crArgs[i+1])
+			i++
+		}
+	}
+	return kept
+}
+
+// ReplaceAllArgs merges user-supplied CR container args (crArgs) into a
+// container's trusted template default args (defaultArgs).
+//
+// A CR arg whose flag key already exists in defaultArgs overrides that default
+// in place (value re-tuning, e.g. --feature-gates or --monitor-interval); a CR
+// arg with a new key is appended. Matching is by exact flag key (the token
+// before '='), not a loose substring, so a key like "--v" no longer collides
+// with unrelated flags such as "--volume-name".
+// Flag-injection primitives on the dangerousArgKeys denylist (defense in depth, see its
+// documentation) are dropped first, together with their space-separated value.
 func ReplaceAllArgs(defaultArgs, crArgs []string) []string {
+	crArgs = filterDangerousArgs(crArgs)
 	merge := []string{}
-	for _, old := range crArgs {
+	for _, crArg := range crArgs {
 		found := false
-		keyOld := strings.Split(old, "=")
-		for i, new := range defaultArgs {
-			if strings.Contains(new, keyOld[0]) {
-				defaultArgs[i] = old
+		keyNew := argKey(crArg)
+		for i, def := range defaultArgs {
+			if argKey(def) == keyNew {
+				defaultArgs[i] = crArg
 				found = true
 			}
 		}
 		if !found {
-			merge = append(merge, old)
+			merge = append(merge, crArg)
 		}
 	}
 
@@ -620,6 +783,14 @@ func GetModuleComponentObj(CtrlBuf []byte) ([]crclient.Object, error) {
 				return ctrlObjects, err
 			}
 			ctrlObjects = append(ctrlObjects, &i)
+
+		case "NetworkPolicy":
+			var np networking.NetworkPolicy
+			err := yamlUnmarshal(raw, &np)
+			if err != nil {
+				return ctrlObjects, err
+			}
+			ctrlObjects = append(ctrlObjects, &np)
 
 		case "ValidatingWebhookConfiguration":
 			var vwc admissionregistration.ValidatingWebhookConfiguration
@@ -899,21 +1070,124 @@ func ApplyObject(ctx context.Context, obj crclient.Object, ctrlClient crclient.C
 		// Preserve server-generated metadata (resourceVersion, UID) so the Update succeeds.
 		existingResourceVersion := k8sObj.GetResourceVersion()
 		existingUID := k8sObj.GetUID()
-		if jsonBytes, err := json.Marshal(obj); err == nil {
-			if err := json.Unmarshal(jsonBytes, &k8sObj); err == nil {
-				k8sObj.SetResourceVersion(existingResourceVersion)
-				k8sObj.SetUID(existingUID)
-				obj = k8sObj
-			}
+		merged, err := overlayOnExisting(k8sObj, obj)
+		if err != nil {
+			log.Errorw("Failed to overlay object on existing", "Name:", name, "Kind:", kind, "Error", err.Error())
+			return fmt.Errorf("overlaying %s/%s on existing: %w", kind, name, err)
 		}
-		err = ctrlClient.Update(ctx, obj)
-		if err != nil && (k8serror.IsForbidden(err) || k8serror.IsInvalid(err)) {
-			log.Warnw("Object update failed", "Warning", err.Error())
-		} else if err != nil {
+		merged.SetResourceVersion(existingResourceVersion)
+		merged.SetUID(existingUID)
+
+		if unchangedFromExisting(k8sObj, merged) {
+			log.Debugw("Object already up to date, skipping update", "Name:", name, "Kind:", kind)
+			return nil
+		}
+		obj = merged
+
+		if err = ctrlClient.Update(ctx, obj); err != nil {
+			log.Errorw("Object update failed", "Name:", name, "Kind:", kind, "Error", err.Error())
 			return err
 		}
 	}
 	return nil
+}
+
+// unchangedFromExisting reports whether applying merged would leave the object
+// as it already is on the cluster, so the Update can be skipped. Fields the API
+// server owns (creation time, generation, managed fields, type metadata) are
+// ignored. Objects the server defaults heavily, such as Deployments, usually
+// still differ and are updated as before.
+func unchangedFromExisting(existing, merged crclient.Object) bool {
+	candidate, ok := merged.DeepCopyObject().(crclient.Object)
+	if !ok {
+		return false
+	}
+	candidate.GetObjectKind().SetGroupVersionKind(existing.GetObjectKind().GroupVersionKind())
+	candidate.SetCreationTimestamp(existing.GetCreationTimestamp())
+	candidate.SetGeneration(existing.GetGeneration())
+	candidate.SetManagedFields(existing.GetManagedFields())
+	return apiequality.Semantic.DeepEqual(existing, candidate)
+}
+
+// overlayOnExisting returns the desired object laid over the one already on the
+// cluster, keeping fields the desired object does not mention (for example
+// labels set by others) while letting the desired object win everywhere it does.
+//
+// Lists are replaced, not merged element by element. json.Unmarshal into a
+// populated slice decodes each new element into the old element at the same
+// index, so anything the new element omits survives from the old one. That is
+// wrong whenever a list is reordered: an env list that gains an entry at the front
+// leaves the old secret-backed REDIS_PASSWORD's valueFrom on the entry that now
+// occupies its slot, and Kubernetes rejects an env var with both value and
+// valueFrom. The result is decoded into a fresh object for the same reason.
+func overlayOnExisting(existing, desired crclient.Object) (crclient.Object, error) {
+	if existing == nil || desired == nil {
+		return nil, errors.New("existing and desired objects must not be nil")
+	}
+	existingType := reflect.TypeOf(existing)
+	if existingType.Kind() != reflect.Pointer {
+		return nil, fmt.Errorf("existing object must be a pointer, got %T", existing)
+	}
+
+	existingMap, err := toJSONMap(existing)
+	if err != nil {
+		return nil, fmt.Errorf("marshaling existing object: %w", err)
+	}
+	desiredMap, err := toJSONMap(desired)
+	if err != nil {
+		return nil, fmt.Errorf("marshaling desired object: %w", err)
+	}
+
+	mergedJSON, err := json.Marshal(mergeReplacingLists(existingMap, desiredMap))
+	if err != nil {
+		return nil, fmt.Errorf("marshaling merged object: %w", err)
+	}
+
+	merged, ok := reflect.New(existingType.Elem()).Interface().(crclient.Object)
+	if !ok {
+		return nil, fmt.Errorf("type %T does not implement client.Object", existing)
+	}
+	if err := json.Unmarshal(mergedJSON, merged); err != nil {
+		return nil, fmt.Errorf("unmarshaling merged JSON: %w", err)
+	}
+	return merged, nil
+}
+
+// toJSONMap converts an object to its generic JSON form. Numbers are kept exact
+// rather than being rounded through float64.
+func toJSONMap(obj crclient.Object) (map[string]interface{}, error) {
+	raw, err := json.Marshal(obj)
+	if err != nil {
+		return nil, err
+	}
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.UseNumber()
+	out := map[string]interface{}{}
+	if err := decoder.Decode(&out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// mergeReplacingLists overlays src on dst the way a JSON merge patch (RFC 7386)
+// does: objects are merged recursively and every other value, lists included,
+// replaces what dst had.
+//
+// Map keys that src does not mention are kept, never deleted. A key dropped or
+// renamed in a later release (a ConfigMap data key, a label, an annotation, a
+// nodeSelector entry) therefore stays on the cluster object. Templates must not
+// rely on an upgrade to remove map keys.
+func mergeReplacingLists(dst, src map[string]interface{}) map[string]interface{} {
+	for key, value := range src {
+		if srcMap, ok := value.(map[string]interface{}); ok {
+			if dstMap, ok := dst[key].(map[string]interface{}); ok {
+				dst[key] = mergeReplacingLists(dstMap, srcMap)
+				continue
+			}
+		}
+		dst[key] = value
+	}
+	return dst
 }
 
 // ApplyCTRLObject -
@@ -1493,7 +1767,7 @@ func ResolveVersionFromConfigMap(ctx context.Context, ctrlClient client.Client, 
 }
 
 // FetchConfigMap looks up the csm-images ConfigMap in the operator namespace
-// (dell-csm-operator). If the ConfigMap is not found, it returns a zero-value
+// (POD_NAMESPACE, defaulting to dell-csm-operator). If the ConfigMap is not found, it returns a zero-value
 // ConfigMap so that callers (e.g. GetFinalImage) fall back to the shipped
 // default image templates. Any other error (RBAC, API server) is returned to
 // the caller so it is not silently swallowed.
@@ -1501,7 +1775,7 @@ func FetchConfigMap(ctx context.Context, ctrlClient client.Client) (corev1.Confi
 	var cm corev1.ConfigMap
 	log := logger.GetLogger(ctx)
 
-	operatorNS := DefaultOperatorNamespace
+	operatorNS := GetOperatorNamespace()
 	configMapName := types.NamespacedName{
 		Name:      CSMImages,
 		Namespace: operatorNS,
@@ -1633,12 +1907,15 @@ func ValidateCustomRegistry(ctx context.Context, registry string) error {
 	}
 
 	u, err := url.Parse(customRegistryURL)
-	if err == nil && u.Scheme != "" && u.Host != "" {
-		log.Info("ValidateCustomRegistry, custom registry URL scheme is valid")
-	} else {
-		log.Error("ValidateCustomRegistry, Invalid custom registry in the CR file, ", "customRegistry ", registry)
+	if err == nil && (u.Scheme == "" || u.Host == "") {
+		err = fmt.Errorf("invalid custom registry %q", registry)
+	}
+	if err != nil {
+		log.Error(err, "ValidateCustomRegistry, Invalid custom registry in the CR file, customRegistry ", registry)
 		return err
 	}
+
+	log.Info("ValidateCustomRegistry, custom registry URL scheme is valid")
 	return nil
 }
 

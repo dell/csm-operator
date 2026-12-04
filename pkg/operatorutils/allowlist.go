@@ -21,6 +21,7 @@ import (
 	csmv1 "github.com/dell/csm-operator/api/v1"
 	"github.com/dell/csm-operator/pkg/logger"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/types"
 	crclient "sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/yaml"
@@ -39,6 +40,11 @@ const (
 
 	// OperatorNamespaceEnvVar is the environment variable name for the operator namespace.
 	OperatorNamespaceEnvVar = "POD_NAMESPACE"
+
+	// imageCarryingEnvName is the CR component env whose value the operator
+	// substitutes into an image field at render time (observability otel-collector).
+	// Collected and allowlisted like any other user-supplied image override.
+	imageCarryingEnvName = "NGINX_PROXY_IMAGE"
 )
 
 // defaultAllowedRegistries is the built-in set of registries that are allowed
@@ -94,7 +100,12 @@ func LoadImageAllowlist(ctx context.Context, ctrlClient crclient.Client, operato
 	var cm corev1.ConfigMap
 	key := types.NamespacedName{Name: ImageAllowlistConfigMapName, Namespace: operatorNamespace}
 	if err := ctrlClient.Get(ctx, key, &cm); err != nil {
-		// ConfigMap not found — use built-in defaults.
+		if !apierrors.IsNotFound(err) {
+			// Fail closed: a transient/RBAC/API error must NOT silently revert a
+			// hardened private-registry allowlist to the broad built-in defaults.
+			return nil, fmt.Errorf("failed to read %s ConfigMap in namespace %s: %w", ImageAllowlistConfigMapName, operatorNamespace, err)
+		}
+		// ConfigMap genuinely absent — use built-in defaults.
 		log.Infow("csm-image-allowlist ConfigMap not found, using built-in defaults",
 			"namespace", operatorNamespace)
 		return &ImageAllowlistConfig{
@@ -172,6 +183,11 @@ func normalizeImageRef(ref string) string {
 		// No dots or colons in first segment -> Docker Hub user image
 		// e.g. "openpolicyagent/opa" -> "docker.io/openpolicyagent/opa"
 		ref = "docker.io/" + ref
+	} else if (strings.EqualFold(parts[0], "docker.io") || strings.EqualFold(parts[0], "index.docker.io")) &&
+		!strings.Contains(parts[1], "/") {
+		// Docker Hub official image with explicit registry
+		// e.g. "docker.io/redis" -> "docker.io/library/redis"
+		ref = "docker.io/library/" + parts[1]
 	}
 
 	return strings.ToLower(ref) + suffix
@@ -180,6 +196,17 @@ func normalizeImageRef(ref string) string {
 // IsRegistryAllowed checks whether a registry prefix matches any entry in the
 // allowlist. The registry is normalized before comparison.
 func (c *ImageAllowlistConfig) IsRegistryAllowed(registry string) bool {
+	// Fail closed on a value that is not a plausible registry reference. The prefix match below
+	// would otherwise accept "quay.io/dell/" followed by anything, including a newline.
+	if registry != "" {
+		bare := registry
+		for _, prefix := range []string{"https://", "http://"} {
+			bare = strings.TrimPrefix(bare, prefix)
+		}
+		if !imageReferenceRegex.MatchString(bare) || strings.Contains(bare, "//") {
+			return false
+		}
+	}
 	normalized := strings.ToLower(strings.TrimSpace(registry))
 	for _, prefix := range []string{"https://", "http://"} {
 		normalized = strings.TrimPrefix(normalized, prefix)
@@ -204,9 +231,25 @@ func (c *ImageAllowlistConfig) IsRegistryAllowed(registry string) bool {
 //   - Registry-level: "quay.io/dell" matches "quay.io/dell/csi-powerstore:v2.18.0"
 //   - Image-level: "docker.io/library/redis" matches "docker.io/library/redis:8.4.0-alpine"
 func (c *ImageAllowlistConfig) IsImageAllowed(image string) bool {
+	// Syntax first, on the RAW value: the raw string is what is substituted into manifests, while
+	// the registry match below runs on a trimmed and normalized copy that hides whitespace,
+	// newlines and URL schemes. A reference that is under an allowed registry but is not a valid
+	// image reference (for example one carrying "\n securityContext: ...") is never allowed.
+	if image != "" && ValidateImageString(image, "image") != nil {
+		return false
+	}
 	normalized := normalizeImageRef(image)
 	if normalized == "" {
 		return true // empty image -> will use template default
+	}
+
+	// Hardening: reject references with path-traversal segments. A real container
+	// runtime rejects these too, so this is defense-in-depth against prefix spoofs
+	// like "quay.io/dell/../attacker/x".
+	for _, seg := range strings.Split(normalized, "/") {
+		if seg == ".." {
+			return false
+		}
 	}
 
 	for _, allowed := range c.AllowedRegistries {
@@ -218,8 +261,15 @@ func (c *ImageAllowlistConfig) IsImageAllowed(image string) bool {
 			return true
 		}
 
-		// Check for image-level match (followed by tag or digest separator)
-		if strings.HasPrefix(normalized, allowed+":") || strings.HasPrefix(normalized, allowed+"@") {
+		// Check for tag-level match ("allowed:tag").
+		if strings.HasPrefix(normalized, allowed+":") {
+			return true
+		}
+
+		// Check for digest-level match ("allowed@sha256:..."). The remainder after
+		// "@" must be a real digest (no "/"), so a spoofed registry such as
+		// "quay.io/dell@evil.com/x" does NOT match the "quay.io/dell" entry.
+		if rest, ok := strings.CutPrefix(normalized, allowed+"@"); ok && !strings.Contains(rest, "/") {
 			return true
 		}
 	}
@@ -229,7 +279,9 @@ func (c *ImageAllowlistConfig) IsImageAllowed(image string) bool {
 // collectUserSuppliedImages gathers all non-empty, user-supplied image
 // references from the CR spec. These are the fields that could be used to
 // inject arbitrary images when configVersion is set (the spec.version path
-// already blocks these via CEL validation).
+// already blocks these via CEL validation). The authorization proxy server
+// image fields are not covered by CEL on either path, so this allowlist check
+// is their only gate.
 func collectUserSuppliedImages(cr *csmv1.ContainerStorageModule) map[string]string {
 	images := make(map[string]string)
 
@@ -261,6 +313,24 @@ func collectUserSuppliedImages(cr *csmv1.ContainerStorageModule) map[string]stri
 				key := fmt.Sprintf("spec.modules[%d].components[%d].image (%s/%s)", mi, ci, m.Name, comp.Name)
 				images[key] = string(comp.Image)
 			}
+			// Authorization proxy server images are plain string fields rather
+			// than the image field, so they must be collected explicitly.
+			for field, image := range authorizationServerImages(comp) {
+				if image != "" {
+					key := fmt.Sprintf("spec.modules[%d].components[%d].%s (%s/%s)", mi, ci, field, m.Name, comp.Name)
+					images[key] = image
+				}
+			}
+			// Env-carried image placeholders: a CR component env can feed an image
+			// field at render time (currently NGINX_PROXY_IMAGE for the observability
+			// otel-collector). These are not covered by the component image fields, so
+			// they must be collected and allowlisted explicitly. Keyed by exact env name.
+			for ei, env := range comp.Envs {
+				if env.Name == imageCarryingEnvName && env.Value != "" {
+					key := fmt.Sprintf("spec.modules[%d].components[%d].envs[%d] (%s/%s %s)", mi, ci, ei, m.Name, comp.Name, env.Name)
+					images[key] = env.Value
+				}
+			}
 		}
 		for ii, ic := range m.InitContainer {
 			if ic.Image != "" {
@@ -273,6 +343,22 @@ func collectUserSuppliedImages(cr *csmv1.ContainerStorageModule) map[string]stri
 	return images
 }
 
+// authorizationServerImages returns the authorization proxy server image
+// fields of a component, keyed by their JSON field name.
+func authorizationServerImages(comp csmv1.ContainerTemplate) map[string]string {
+	return map[string]string{
+		"proxyService":            comp.ProxyService,
+		"tenantService":           comp.TenantService,
+		"roleService":             comp.RoleService,
+		"storageService":          comp.StorageService,
+		"authorizationController": comp.AuthorizationController,
+		"redis":                   comp.Redis,
+		"commander":               comp.Commander,
+		"opa":                     comp.Opa,
+		"opaKubeMgmt":             comp.OpaKubeMgmt,
+	}
+}
+
 // ValidateImageOverrides checks all user-supplied image references in the CR
 // against the allowlist. It returns an error describing every disallowed image
 // found, or nil if all images are allowed (or no overrides are present).
@@ -283,6 +369,9 @@ func collectUserSuppliedImages(cr *csmv1.ContainerStorageModule) map[string]stri
 //   - spec.driver.initContainers[*].image
 //   - spec.modules[*].components[*].image
 //   - spec.modules[*].initContainer[*].image
+//   - spec.modules[*].components[*] authorization proxy server images
+//     (proxyService, tenantService, roleService, storageService,
+//     authorizationController, redis, commander, opa, opaKubeMgmt)
 //   - spec.customRegistry (registry-level check)
 func ValidateImageOverrides(ctx context.Context, cr *csmv1.ContainerStorageModule, allowlist *ImageAllowlistConfig) error {
 	log := logger.GetLogger(ctx)
@@ -305,6 +394,12 @@ func ValidateImageOverrides(ctx context.Context, cr *csmv1.ContainerStorageModul
 	// Check all explicit image overrides
 	userImages := collectUserSuppliedImages(cr)
 	for field, image := range userImages {
+		// Report a malformed reference as such: it is rejected for its syntax, not its registry.
+		if err := ValidateImageString(image, field); err != nil {
+			violations = append(violations,
+				fmt.Sprintf("%s: image %q is not a valid image reference: %v", field, image, err))
+			continue
+		}
 		if !allowlist.IsImageAllowed(image) {
 			violations = append(violations,
 				fmt.Sprintf("%s: image %q is not from an allowed registry", field, image))

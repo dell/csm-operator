@@ -1,0 +1,51 @@
+# Copyright © 2025 Dell Inc. or its subsidiaries. All Rights Reserved.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#      http://www.apache.org/licenses/LICENSE-2.0
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# BR-88942: PowerStore Multi-AZ with Single StorageClass
+# Scenario S1 — Default zone topology key (topology.kubernetes.io/zone) and
+# default capacity-poll interval (5m) set explicitly in the CR.
+# Verifies operator wires X_CSI_POWERSTORE_ZONE_TOPOLOGY_KEY to both
+# controller and node, and X_CSI_CAPACITY_POLL_INTERVAL to controller only.
+apiVersion: storage.dell.com/v1
+kind: ContainerStorageModule
+metadata:
+  name: powerstore
+  namespace: ${E2E_NS_POWERSTORE}
+spec:
+  version: ${CSM_VERSION_LATEST}
+  driver:
+    csiDriverType: "powerstore"
+    authSecret: powerstore-config
+    replicas: 2
+    dnsPolicy: ClusterFirstWithHostNet
+    forceRemoveDriver: true
+    common:
+      imagePullPolicy: Always
+      envs:
+        - name: X_CSI_POWERSTORE_SKIP_CERTIFICATE_VALIDATION
+          value: "true"
+    controller:
+      envs:
+        # DEP-B (ER §6.2): zone topology key — controller must receive this key
+        # so the NodeGetInfo zone annotation is consistent with the provisioner.
+        - name: X_CSI_POWERSTORE_ZONE_TOPOLOGY_KEY
+          value: "topology.kubernetes.io/zone"
+        # DEP-A (ER §6.2 / FR-3): capacity-poll interval for zone-pool
+        # background refresh. Controller only — node does not poll capacity.
+        - name: X_CSI_CAPACITY_POLL_INTERVAL
+          value: "5m"
+    node:
+      envs:
+        # DEP-B (ER §6.2): zone topology key — node must receive this key
+        # for NodeGetInfo to report the correct zone in topology.
+        - name: X_CSI_POWERSTORE_ZONE_TOPOLOGY_KEY
+          value: "topology.kubernetes.io/zone"

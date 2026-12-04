@@ -4,7 +4,7 @@ metadata:
   name: vxflexos
   namespace: vxflexos
 spec:
-  version: v1.18.3
+  version: v1.19.0
   driver:
     csiDriverType: "powerflex"
     csiDriverSpec:
@@ -206,6 +206,17 @@ spec:
         # X_CSI_SDC_SFTP_REPO_ENABLED: Enable/Disable SDC SFTP repository
         - name: X_CSI_SDC_SFTP_REPO_ENABLED
           value: "false"
+        # X_CSI_NVME_CLI_PATH: Absolute path to the nvme-cli binary on the worker nodes, used for NVMe/TCP and NVMe/FC.
+        # Set this on hosts where nvme-cli is not at a default location, for example immutable
+        # operating systems such as Talos, Flatcar, or Bottlerocket.
+        # When set, it is checked before the defaults (/sbin/nvme, /usr/sbin/nvme, /usr/local/sbin/nvme).
+        # The path must be absolute and point to a regular executable file (not a symlink or directory).
+        # Relative paths and paths containing ".." are rejected and NVMe operations are disabled.
+        # Leave empty, or remove this entry, to use the default paths.
+        # Examples: /usr/local/bin/nvme, /opt/nvme-cli/nvme
+        # Default value: ""
+        - name: X_CSI_NVME_CLI_PATH
+          value: ""
       # "node.nodeSelector" defines what nodes would be selected for pods of node daemonset
       # Leave as blank to use all nodes
       # Allowed values: map of key-value pairs
@@ -244,9 +255,9 @@ spec:
           - name: HOST_DRV_CFG_PATH
             value: "/opt/emc/scaleio/sdc/bin"
           - name: REPO_ADDRESS
-            value: "sftp://0.0.0.0" # SFTP/private repository address. Format: "protocol://address"
+            value: "sftp://0.0.0.0"  # SFTP/private repository address. Format: "protocol://address"
           - name: REPO_USER
-            value: "sdcRepoUser" # provide username to authenticate to the SFTP repo
+            value: "sdcRepoUser"  # provide username to authenticate to the SFTP repo
           - name: MODULE_SIGCHECK
             value: "0"
     # metrics: configures the Prometheus metrics endpoint and gateway monitoring on the controller

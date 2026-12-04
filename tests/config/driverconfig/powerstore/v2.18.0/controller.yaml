@@ -285,6 +285,10 @@ spec:
               value: false
             - name: CSI_AUTO_ROUND_OFF_FILESYSTEM_SIZE
               value: false
+            - name: X_CSI_CAPACITY_POLL_INTERVAL
+              value: "<X_CSI_CAPACITY_POLL_INTERVAL>"
+            - name: X_CSI_POWERSTORE_ZONE_TOPOLOGY_KEY
+              value: "<X_CSI_POWERSTORE_ZONE_TOPOLOGY_KEY>"
             - name: X_CSI_HEALTH_MONITOR_ENABLED
               value: "<X_CSI_HEALTH_MONITOR_ENABLED>"
             - name: X_CSI_MULTI_NAS_FAILURE_THRESHOLD

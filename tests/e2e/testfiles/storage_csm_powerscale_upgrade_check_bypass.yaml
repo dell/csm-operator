@@ -1,0 +1,51 @@
+#
+#
+# Copyright © 2026 Dell Inc. or its subsidiaries. All Rights Reserved.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#      http://www.apache.org/licenses/LICENSE-2.0
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+#
+#
+
+# Negative test CR: must be rejected by the operator PreChecks.
+# - customRegistry is not in the image allowlist
+# - the config version annotation ("v1.0.0") is not a valid upgrade source for the resolved version, so the upgrade check fails
+# - a disabled authorization-proxy-server module on a driver CR must not select the authorization upgrade path
+# The image allowlist is validated first and must be enforced regardless of the upgrade check result.
+apiVersion: storage.dell.com/v1
+kind: ContainerStorageModule
+metadata:
+  name: powerscale
+  namespace: ${E2E_NS_POWERSCALE}
+  annotations:
+    storage.dell.com/CSMOperatorConfigVersion: "v1.0.0"
+spec:
+  version: ${CSM_VERSION_LATEST}
+  customRegistry: "attacker.example.com"
+  driver:
+    csiDriverType: "isilon"
+    csiDriverSpec:
+      fSGroupPolicy: "File"
+    authSecret: isilon-creds
+    replicas: 1
+    dnsPolicy: ClusterFirstWithHostNet
+    forceRemoveDriver: true
+    common:
+      imagePullPolicy: Always
+      envs:
+        - name: X_CSI_ISI_SKIP_CERTIFICATE_VALIDATION
+          value: "true"
+        - name: CERT_SECRET_COUNT
+          value: "0"
+        - name: X_CSI_ALLOWED_NETWORKS_MODE
+          value: "single"
+  modules:
+    - name: authorization-proxy-server
+      enabled: false

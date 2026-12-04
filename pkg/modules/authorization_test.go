@@ -619,12 +619,12 @@ func TestAuthorizationPreCheck(t *testing.T) {
 
 			return true, auth, tmpCR, client
 		},
-		"success - v2.4.0": func(*testing.T) (bool, csmv1.Module, csmv1.ContainerStorageModule, ctrlClient.Client) {
+		"success - v2.5.0": func(*testing.T) (bool, csmv1.Module, csmv1.ContainerStorageModule, ctrlClient.Client) {
 			customResource := csmPowerScaleWithAuthCR()
 			namespace := customResource.Namespace
 			tmpCR := customResource
 			auth := tmpCR.Spec.Modules[0]
-			auth.ConfigVersion = "v2.4.0"
+			auth.ConfigVersion = "v2.5.0"
 
 			// v2.4.0+ no longer requires karavi-authorization-config (uses driver secret)
 			proxyAuthzTokens := getSecret(namespace, "proxy-authz-tokens")
@@ -736,8 +736,8 @@ func TestAuthorizationPreCheck(t *testing.T) {
 			tmpCR := customResource
 			auth := tmpCR.Spec.Modules[0]
 
-			// Use v2.4.0 (oldest supported version)
-			auth.ConfigVersion = "v2.4.0"
+			// Use the oldest supported version.
+			auth.ConfigVersion = "v2.5.0"
 
 			// Remove SKIP_CERTIFICATE_VALIDATION from the karavi-authorization-proxy component envs
 			for i, comp := range auth.Components {
@@ -1239,6 +1239,42 @@ func TestAuthorizationServerDeployment(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestAuthorizationServerDeployment_DeleteWithCRDInstances(t *testing.T) {
+	ctx := context.TODO()
+	cr := CsmAuthorizationCR()
+
+	err := certmanagerv1.AddToScheme(scheme.Scheme)
+	if err != nil {
+		panic(err)
+	}
+	sourceClient := ctrlClientFake.NewClientBuilder().Build()
+
+	err = AuthorizationServerDeployment(ctx, true, operatorConfig, cr, sourceClient, operatorutils.VersionSpec{})
+	assert.NoError(t, err)
+}
+
+func TestAuthorizationServerDeployment_VersionAboveV230(t *testing.T) {
+	ctx := context.TODO()
+	cr := CsmAuthorizationCR()
+
+	// Set config version to v2.7.0 (above v2.3.0, which exists)
+	for i := range cr.Spec.Modules {
+		if cr.Spec.Modules[i].Name == csmv1.AuthorizationServer {
+			cr.Spec.Modules[i].ConfigVersion = "v2.7.0"
+			break
+		}
+	}
+
+	err := certmanagerv1.AddToScheme(scheme.Scheme)
+	if err != nil {
+		panic(err)
+	}
+	sourceClient := ctrlClientFake.NewClientBuilder().Build()
+
+	err = AuthorizationServerDeployment(ctx, false, operatorConfig, cr, sourceClient, operatorutils.VersionSpec{})
+	assert.NoError(t, err)
 }
 
 func TestAuthorizationOpenTelemetry(t *testing.T) {
@@ -2132,156 +2168,6 @@ func TestInstallPolicies(t *testing.T) {
 			success, isDeleting, cr, sourceClient, op := tc(t)
 
 			err := InstallPolicies(context.TODO(), isDeleting, op, cr, sourceClient)
-			if success {
-				assert.NoError(t, err)
-			} else {
-				assert.Error(t, err)
-			}
-		})
-	}
-}
-
-func TestNginxIngressControllerCleanup(t *testing.T) {
-	tests := map[string]func(t *testing.T) (bool, csmv1.ContainerStorageModule, ctrlClient.Client, operatorutils.OperatorConfig){
-		"success - cleanup existing nginx ingress controller": func(*testing.T) (bool, csmv1.ContainerStorageModule, ctrlClient.Client, operatorutils.OperatorConfig) {
-			tmpCR := CsmAuthorizationCR()
-			// Use v2.5.0 for upgrade scenario tests
-			for i := range tmpCR.Spec.Modules {
-				if tmpCR.Spec.Modules[i].Name == csmv1.AuthorizationServer {
-					tmpCR.Spec.Modules[i].ConfigVersion = "v2.5.0"
-				}
-			}
-
-			// Create existing nginx ingress controller deployment that should be cleaned up
-			deployment := &appsv1.Deployment{
-				TypeMeta: metav1.TypeMeta{
-					Kind: "Deployment",
-				},
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      tmpCR.Namespace + "-ingress-nginx-controller",
-					Namespace: tmpCR.Namespace,
-				},
-			}
-
-			sourceClient := ctrlClientFake.NewClientBuilder().WithObjects(deployment).Build()
-			return true, tmpCR, sourceClient, operatorConfig
-		},
-		"success - cleanup when nginx ingress controller doesn't exist": func(*testing.T) (bool, csmv1.ContainerStorageModule, ctrlClient.Client, operatorutils.OperatorConfig) {
-			tmpCR := CsmAuthorizationCR()
-			// Use v2.5.0 for upgrade scenario tests
-			for i := range tmpCR.Spec.Modules {
-				if tmpCR.Spec.Modules[i].Name == csmv1.AuthorizationServer {
-					tmpCR.Spec.Modules[i].ConfigVersion = "v2.5.0"
-				}
-			}
-
-			sourceClient := ctrlClientFake.NewClientBuilder().WithObjects().Build()
-			return true, tmpCR, sourceClient, operatorConfig
-		},
-		"authorization module not found": func(*testing.T) (bool, csmv1.ContainerStorageModule, ctrlClient.Client, operatorutils.OperatorConfig) {
-			customResource := CsmAuthorizationCR()
-			tmpCR := customResource
-			// Remove authorization
-			for i := range tmpCR.Spec.Modules {
-				if tmpCR.Spec.Modules[i].Name == csmv1.AuthorizationServer {
-					tmpCR.Spec.Modules = nil
-				}
-			}
-
-			sourceClient := ctrlClientFake.NewClientBuilder().WithObjects().Build()
-			return true, tmpCR, sourceClient, operatorConfig // Cleanup succeeds even when module not found
-		},
-		"success - cleanup with file read error": func(*testing.T) (bool, csmv1.ContainerStorageModule, ctrlClient.Client, operatorutils.OperatorConfig) {
-			tmpCR := CsmAuthorizationCR()
-			// Use v2.5.0 for upgrade scenario tests
-			for i := range tmpCR.Spec.Modules {
-				if tmpCR.Spec.Modules[i].Name == csmv1.AuthorizationServer {
-					tmpCR.Spec.Modules[i].ConfigVersion = "v2.5.0"
-				}
-			}
-
-			// Create operator config with invalid directory to trigger file read error
-			invalidOp := operatorutils.OperatorConfig{
-				ConfigDirectory: "/invalid/directory",
-			}
-
-			sourceClient := ctrlClientFake.NewClientBuilder().WithObjects().Build()
-			return true, tmpCR, sourceClient, invalidOp
-		},
-	}
-
-	for name, test := range tests {
-		t.Run(name, func(t *testing.T) {
-			success, cr, sourceClient, op := test(t)
-			err := NginxIngressControllerCleanup(context.TODO(), op, cr, sourceClient)
-			if success {
-				assert.NoError(t, err)
-			} else {
-				assert.Error(t, err)
-			}
-		})
-	}
-}
-
-func TestNginxIngressController(t *testing.T) {
-	tests := map[string]func(t *testing.T) (bool, bool, csmv1.ContainerStorageModule, ctrlClient.Client, operatorutils.OperatorConfig){
-		"success - deleting": func(*testing.T) (bool, bool, csmv1.ContainerStorageModule, ctrlClient.Client, operatorutils.OperatorConfig) {
-			tmpCR := CsmAuthorizationCR()
-			// Use v2.4.0 for nginx ingress controller tests (v2.5.0+ uses Gateway API)
-			for i := range tmpCR.Spec.Modules {
-				if tmpCR.Spec.Modules[i].Name == csmv1.AuthorizationServer {
-					tmpCR.Spec.Modules[i].ConfigVersion = "v2.4.0"
-				}
-			}
-
-			cr := &networking.IngressClass{
-				TypeMeta: metav1.TypeMeta{
-					Kind: "IngressClass",
-				},
-				ObjectMeta: metav1.ObjectMeta{
-					Name: "nginx",
-				},
-			}
-
-			sourceClient := ctrlClientFake.NewClientBuilder().WithObjects(cr).Build()
-			return true, true, tmpCR, sourceClient, operatorConfig
-		},
-		"success - creating": func(*testing.T) (bool, bool, csmv1.ContainerStorageModule, ctrlClient.Client, operatorutils.OperatorConfig) {
-			tmpCR := CsmAuthorizationCR()
-			// Use v2.4.0 for nginx ingress controller tests (v2.5.0+ uses Gateway API)
-			for i := range tmpCR.Spec.Modules {
-				if tmpCR.Spec.Modules[i].Name == csmv1.AuthorizationServer {
-					tmpCR.Spec.Modules[i].ConfigVersion = "v2.4.0"
-				}
-			}
-
-			sourceClient := ctrlClientFake.NewClientBuilder().WithObjects().Build()
-			return true, false, tmpCR, sourceClient, operatorConfig
-		},
-
-		"authorization module not found": func(*testing.T) (bool, bool, csmv1.ContainerStorageModule, ctrlClient.Client, operatorutils.OperatorConfig) {
-			customResource := CsmAuthorizationCR()
-			tmpCR := customResource
-			// Remove authorization
-			for i := range tmpCR.Spec.Modules {
-				if tmpCR.Spec.Modules[i].Name == csmv1.AuthorizationServer {
-					tmpCR.Spec.Modules = nil
-				}
-			}
-
-			sourceClient := ctrlClientFake.NewClientBuilder().WithObjects().Build()
-
-			return false, false, tmpCR, sourceClient, operatorConfig
-		},
-	}
-	for name, tc := range tests {
-		t.Run(name, func(t *testing.T) {
-			success, isDeleting, cr, sourceClient, op := tc(t)
-
-			// Register Gateway API scheme for tests
-			_ = gatewayv1.Install(scheme.Scheme)
-
-			err := NginxIngressController(context.TODO(), isDeleting, op, cr, sourceClient)
 			if success {
 				assert.NoError(t, err)
 			} else {
@@ -3356,7 +3242,8 @@ func TestGetAuthApplyCR(t *testing.T) {
 		resolveVersionFromConfigMapAuth = func(_ context.Context, _ ctrlClient.Client, _ *csmv1.ContainerStorageModule) (operatorutils.VersionSpec, error) {
 			return operatorutils.VersionSpec{
 				Version: shared.CSMVersion,
-				Images:  map[string]string{"karavi-authorization-proxy": "registry.example/proxy:from-configmap"},
+				// v2.7.0+ resolves the sidecar image from the single consolidated key.
+				Images: map[string]string{AuthConsolidatedImageKey: "registry.example/proxy:from-configmap"},
 			}, nil
 		}
 		defer func() { resolveVersionFromConfigMapAuth = orig }()
@@ -3570,7 +3457,7 @@ func TestGetAuthApplyCR_SparseConfigMapWithCustomRegistry(t *testing.T) {
 }
 
 // TestGetAuthApplyCR_ConfigMapWinsOverCustomRegistry verifies that when the
-// ConfigMap provides an image for karavi-authorization-proxy AND Custom
+// ConfigMap provides the consolidated csm-authorization image and Custom
 // Registry is also set, the ConfigMap image is used and NOT overwritten by
 // the custom-registry rewrite.
 func TestGetAuthApplyCR_ConfigMapWinsOverCustomRegistry(t *testing.T) {
@@ -3583,12 +3470,12 @@ func TestGetAuthApplyCR_ConfigMapWinsOverCustomRegistry(t *testing.T) {
 
 	client := ctrlClientFake.NewClientBuilder().WithObjects().Build()
 
-	configMapImage := "configmap-registry.example.com/karavi-authorization-proxy:v99.0"
+	configMapImage := "configmap-registry.example.com/csm-authorization:v99.0"
 	orig := resolveVersionFromConfigMapAuth
 	resolveVersionFromConfigMapAuth = func(_ context.Context, _ ctrlClient.Client, _ *csmv1.ContainerStorageModule) (operatorutils.VersionSpec, error) {
 		return operatorutils.VersionSpec{
 			Version: shared.CSMVersion,
-			Images:  map[string]string{"karavi-authorization-proxy": configMapImage},
+			Images:  map[string]string{AuthConsolidatedImageKey: configMapImage},
 		}, nil
 	}
 	defer func() { resolveVersionFromConfigMapAuth = orig }()
@@ -3687,13 +3574,34 @@ func TestGetVersionSpecificDefaultImages(t *testing.T) {
 			expectedController:     "quay.io/dell/container-storage-modules/csm-authorization-controller:v2.3.0",
 		},
 		{
-			name:                   "empty version defaults to v2.6.2",
+			name:                   "v2.6.0 returns per-service images with v2.6.0 tag",
+			configVersion:          "v2.6.0",
+			expectedProxyService:   "quay.io/dell/container-storage-modules/csm-authorization-proxy:v2.6.0",
+			expectedTenantService:  "quay.io/dell/container-storage-modules/csm-authorization-tenant:v2.6.0",
+			expectedRoleService:    "quay.io/dell/container-storage-modules/csm-authorization-role:v2.6.0",
+			expectedStorageService: "quay.io/dell/container-storage-modules/csm-authorization-storage:v2.6.0",
+			expectedController:     "quay.io/dell/container-storage-modules/csm-authorization-controller:v2.6.0",
+		},
+		{
+			// v2.7.0+ ships as a single consolidated image; every service
+			// resolves to the same image and selects behavior via SERVICE_MODE.
+			name:                   "v2.7.0 returns the single consolidated image for all services",
+			configVersion:          "v2.7.0",
+			expectedProxyService:   "quay.io/dell/container-storage-modules/csm-authorization:v2.7.0",
+			expectedTenantService:  "quay.io/dell/container-storage-modules/csm-authorization:v2.7.0",
+			expectedRoleService:    "quay.io/dell/container-storage-modules/csm-authorization:v2.7.0",
+			expectedStorageService: "quay.io/dell/container-storage-modules/csm-authorization:v2.7.0",
+			expectedController:     "quay.io/dell/container-storage-modules/csm-authorization:v2.7.0",
+		},
+		{
+			// The latest authorization version is now v2.7.0 (single image).
+			name:                   "empty version defaults to the latest (v2.7.0) single image",
 			configVersion:          "",
-			expectedProxyService:   "quay.io/dell/container-storage-modules/csm-authorization-proxy:v2.6.2",
-			expectedTenantService:  "quay.io/dell/container-storage-modules/csm-authorization-tenant:v2.6.2",
-			expectedRoleService:    "quay.io/dell/container-storage-modules/csm-authorization-role:v2.6.2",
-			expectedStorageService: "quay.io/dell/container-storage-modules/csm-authorization-storage:v2.6.2",
-			expectedController:     "quay.io/dell/container-storage-modules/csm-authorization-controller:v2.6.2",
+			expectedProxyService:   "quay.io/dell/container-storage-modules/csm-authorization:v2.7.0",
+			expectedTenantService:  "quay.io/dell/container-storage-modules/csm-authorization:v2.7.0",
+			expectedRoleService:    "quay.io/dell/container-storage-modules/csm-authorization:v2.7.0",
+			expectedStorageService: "quay.io/dell/container-storage-modules/csm-authorization:v2.7.0",
+			expectedController:     "quay.io/dell/container-storage-modules/csm-authorization:v2.7.0",
 		},
 		{
 			name:            "invalid config directory returns error",
@@ -4690,7 +4598,7 @@ func TestDeleteAuthCrds(t *testing.T) {
 					},
 				},
 			},
-			configVersion: "v2.4.0",
+			configVersion: "v2.5.0",
 			wantErr:       false,
 		},
 	}
@@ -4770,6 +4678,28 @@ func TestInstallWithCerts_ModuleNotFound_ReturnsError(t *testing.T) {
 	assert.Error(t, err)
 }
 
+func TestInstallWithCerts_Success(t *testing.T) {
+	ctx := context.Background()
+
+	cr := CsmAuthorizationCR()
+	op := operatorConfig
+	ctrlClient := ctrlClientFake.NewClientBuilder().Build()
+
+	err := InstallWithCerts(ctx, false, op, cr, ctrlClient)
+	assert.NoError(t, err)
+}
+
+func TestInstallWithCerts_Delete_Success(t *testing.T) {
+	ctx := context.Background()
+
+	cr := CsmAuthorizationCR()
+	op := operatorConfig
+	ctrlClient := ctrlClientFake.NewClientBuilder().Build()
+
+	err := InstallWithCerts(ctx, true, op, cr, ctrlClient)
+	assert.NoError(t, err)
+}
+
 func TestAuthCrdDeploy_ModuleNotFound_ReturnsError(t *testing.T) {
 	ctx := context.Background()
 
@@ -4793,6 +4723,36 @@ func TestAuthCrdDeploy_ModuleNotFound_ReturnsError(t *testing.T) {
 	assert.Error(t, err)
 }
 
+func TestAuthCrdDeploy_Success(t *testing.T) {
+	ctx := context.Background()
+
+	cr := CsmAuthorizationCR()
+	op := operatorConfig
+	ctrlClient := ctrlClientFake.NewClientBuilder().Build()
+
+	err := AuthCrdDeploy(ctx, op, cr, ctrlClient)
+	assert.NoError(t, err)
+}
+
+func TestAuthCrdDeploy_V1Version_NoOp(t *testing.T) {
+	ctx := context.Background()
+
+	cr := CsmAuthorizationCR()
+	// Set config version to v1.0.0 (below v2.0.0-alpha)
+	for i := range cr.Spec.Modules {
+		if cr.Spec.Modules[i].Name == csmv1.AuthorizationServer {
+			cr.Spec.Modules[i].ConfigVersion = "v1.0.0"
+			break
+		}
+	}
+
+	op := operatorConfig
+	ctrlClient := ctrlClientFake.NewClientBuilder().Build()
+
+	err := AuthCrdDeploy(ctx, op, cr, ctrlClient)
+	assert.NoError(t, err)
+}
+
 func TestCreateIngress_ModuleNotFound_ReturnsError(t *testing.T) {
 	// CR without authorization module
 	cr := csmv1.ContainerStorageModule{
@@ -4806,29 +4766,6 @@ func TestCreateIngress_ModuleNotFound_ReturnsError(t *testing.T) {
 	}
 
 	_, err := createIngress(false, cr)
-	assert.Error(t, err)
-}
-
-func TestNginxIngressController_ModuleNotFound_ReturnsError(t *testing.T) {
-	ctx := context.Background()
-
-	// CR without authorization module
-	cr := csmv1.ContainerStorageModule{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "test-csm",
-			Namespace: "test-ns",
-		},
-		Spec: csmv1.ContainerStorageModuleSpec{
-			Modules: []csmv1.Module{},
-		},
-	}
-
-	op := operatorutils.OperatorConfig{
-		ConfigDirectory: "../../operatorconfig",
-	}
-	ctrlClient := ctrlClientFake.NewClientBuilder().Build()
-
-	err := NginxIngressController(ctx, false, op, cr, ctrlClient)
 	assert.Error(t, err)
 }
 
