@@ -1,4 +1,4 @@
-//  Copyright © 2023-2025 Dell Inc. or its subsidiaries. All Rights Reserved.
+//  Copyright © 2023-2026 Dell Inc. or its subsidiaries. All Rights Reserved.
 //
 //  Licensed under the Apache License, Version 2.0 (the "License");
 //  you may not use this file except in compliance with the License.
@@ -607,7 +607,7 @@ func TestModifyPowermaxCRStorageCapacity(t *testing.T) {
 			name: "CSIDriverSpec present with StorageCapacity true: should output true",
 			cr: func() csmv1.ContainerStorageModule {
 				res := shared.MakeCSM("csm", "pmax-test", shared.PmaxConfigVersion)
-				res.Spec.Driver.CSIDriverSpec = &csmv1.CSIDriverSpec{StorageCapacity: true}
+				res.Spec.Driver.CSIDriverSpec = &csmv1.CSIDriverSpec{StorageCapacity: boolPtr(true)}
 				return res
 			}(),
 			expectedCapacity: "true",
@@ -616,10 +616,19 @@ func TestModifyPowermaxCRStorageCapacity(t *testing.T) {
 			name: "CSIDriverSpec present with StorageCapacity false: should output false",
 			cr: func() csmv1.ContainerStorageModule {
 				res := shared.MakeCSM("csm", "pmax-test", shared.PmaxConfigVersion)
-				res.Spec.Driver.CSIDriverSpec = &csmv1.CSIDriverSpec{StorageCapacity: false}
+				res.Spec.Driver.CSIDriverSpec = &csmv1.CSIDriverSpec{StorageCapacity: boolPtr(false)}
 				return res
 			}(),
 			expectedCapacity: "false",
+		},
+		{
+			name: "CSIDriverSpec present with StorageCapacity unset: should use default true",
+			cr: func() csmv1.ContainerStorageModule {
+				res := shared.MakeCSM("csm", "pmax-test", shared.PmaxConfigVersion)
+				res.Spec.Driver.CSIDriverSpec = &csmv1.CSIDriverSpec{FSGroupPolicy: "File"}
+				return res
+			}(),
+			expectedCapacity: "true",
 		},
 	}
 
@@ -628,6 +637,38 @@ func TestModifyPowermaxCRStorageCapacity(t *testing.T) {
 			yamlString := CsiStorageCapacityEnabled
 			result := ModifyPowermaxCR(yamlString, tt.cr, "CSIDriverSpec")
 			assert.Equal(t, tt.expectedCapacity, result)
+		})
+	}
+}
+
+func TestModifyPowermaxCRProvisionerStrictTopology(t *testing.T) {
+	controllerYAML, err := os.ReadFile("../../operatorconfig/driverconfig/powermax/v2.19.0/controller.yaml")
+	assert.NoError(t, err)
+
+	tests := []struct {
+		name      string
+		envs      []corev1.EnvVar
+		expectArg bool
+	}{
+		{name: "env not set defaults to false", envs: nil, expectArg: false},
+		{name: "env set to false", envs: []corev1.EnvVar{{Name: "X_CSI_STRICT_TOPOLOGY", Value: "false"}}, expectArg: false},
+		{name: "env set to true", envs: []corev1.EnvVar{{Name: "X_CSI_STRICT_TOPOLOGY", Value: "true"}}, expectArg: true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cr := csmForPowerMax("")
+			cr.Spec.Driver.Controller = &csmv1.ContainerTemplate{Envs: tt.envs}
+
+			rendered := ModifyPowermaxCR(string(controllerYAML), cr, "Controller")
+
+			assert.NotContains(t, rendered, CSIPmaxStrictTopologyArg)
+			if tt.expectArg {
+				assert.Contains(t, rendered, "- \"--strict-topology\"")
+			} else {
+				assert.NotContains(t, rendered, "--strict-topology")
+			}
+			assert.Contains(t, rendered, "- \"--http-endpoint=:8081\"")
 		})
 	}
 }

@@ -1,0 +1,27 @@
+apiVersion: storage.dell.com/v1
+kind: ContainerStorageModule
+metadata:
+  name: isilon
+  namespace: ${E2E_NS_POWERSCALE}
+spec:
+  version: ${CSM_VERSION_N1}
+  driver:
+    csiDriverType: "isilon"
+    csiDriverSpec:
+      fSGroupPolicy: "File"
+    authSecret: isilon-creds
+    replicas: 2
+    dnsPolicy: ClusterFirstWithHostNet
+    forceRemoveDriver: true
+    metrics:
+      enabled: false
+      port: 8444
+    common:
+      imagePullPolicy: IfNotPresent
+      envs:
+        - name: X_CSI_ISI_SKIP_CERTIFICATE_VALIDATION
+          value: "true"
+        - name: CERT_SECRET_COUNT
+          value: "0"
+        - name: X_CSI_ALLOWED_NETWORKS_MODE
+          value: "single"

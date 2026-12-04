@@ -1,4 +1,4 @@
-//  Copyright © 2023-2025 Dell Inc. or its subsidiaries. All Rights Reserved.
+//  Copyright © 2023-2026 Dell Inc. or its subsidiaries. All Rights Reserved.
 //
 //  Licensed under the Apache License, Version 2.0 (the "License");
 //  you may not use this file except in compliance with the License.
@@ -74,6 +74,7 @@ const (
 	CSIPmaxDriverInstanceUID          = "<X_CSI_DRIVER_INSTANCE_UID>"
 	CSIPmaxCapacityPollInterval       = "<X_CSI_CAPACITY_POLL_INTERVAL>"
 	CSIPmaxCapacityThresholdFull      = "<X_CSI_CAPACITY_THRESHOLD_FULL>"
+	CSIPmaxStrictTopologyArg          = "<X_CSI_STRICT_TOPOLOGY_ARG>"
 
 	// CsiPmaxMaxVolumesPerNode - Maximum volumes that the controller can schedule on the node
 	CsiPmaxMaxVolumesPerNode = "<X_CSI_MAX_VOLUMES_PER_NODE>"
@@ -243,6 +244,7 @@ func ModifyPowermaxCR(yamlString string, cr csmv1.ContainerStorageModule, fileTy
 	driverInstanceUID := ""
 	capacityPollInterval := "5m"
 	capacityThresholdFull := "100"
+	strictTopology := "false"
 	fsckEnabled := GetDriverCommonEnv(cr, CsiFsCheckEnabled, "false")
 	fsckMode := GetDriverCommonEnv(cr, CsiFsCheckMode, "checkOnly")
 
@@ -539,6 +541,9 @@ func ModifyPowermaxCR(yamlString string, cr csmv1.ContainerStorageModule, fileTy
 				if env.Name == "X_CSI_CAPACITY_THRESHOLD_FULL" {
 					capacityThresholdFull = env.Value
 				}
+				if env.Name == "X_CSI_STRICT_TOPOLOGY" {
+					strictTopology = env.Value
+				}
 			}
 		}
 
@@ -590,20 +595,34 @@ func ModifyPowermaxCR(yamlString string, cr csmv1.ContainerStorageModule, fileTy
 		yamlString = strings.ReplaceAll(yamlString, CSIPmaxDriverInstanceUID, driverInstanceUID)
 		yamlString = strings.ReplaceAll(yamlString, CSIPmaxCapacityPollInterval, capacityPollInterval)
 		yamlString = strings.ReplaceAll(yamlString, CSIPmaxCapacityThresholdFull, capacityThresholdFull)
+		yamlString = setProvisionerStrictTopologyArg(yamlString, strictTopology)
 	case "CSIDriverSpec":
-		// Note: StorageCapacity is a bool with omitempty. Go's zero-value for bool is false,
-		// so we cannot distinguish between "user omitted the field" and "user explicitly set false"
-		// without changing the type to *bool. The chosen behavior is: default to "true" (matching
-		// the pre-placeholder hardcoded template), and only override to "false" when the user sets
-		// csiDriverSpec.storageCapacity: false explicitly. Users who set a csiDriverSpec block
-		// without specifying storageCapacity must include storageCapacity: true to preserve the default.
-		if cr.Spec.Driver.CSIDriverSpec != nil && !cr.Spec.Driver.CSIDriverSpec.StorageCapacity {
+		// StorageCapacity is a *bool: nil (omitted) keeps the default "true" (matching the
+		// pre-placeholder hardcoded template) and only an explicit false overrides it.
+		if cr.Spec.Driver.CSIDriverSpec != nil && cr.Spec.Driver.CSIDriverSpec.StorageCapacity != nil && !*cr.Spec.Driver.CSIDriverSpec.StorageCapacity {
 			storageCapacity = "false"
 		}
 		yamlString = strings.ReplaceAll(yamlString, CsiStorageCapacityEnabled, storageCapacity)
 	}
 
 	return yamlString
+}
+
+// setProvisionerStrictTopologyArg renders the external-provisioner --strict-topology
+// argument. When enabled is "true" the placeholder is replaced by the argument,
+// otherwise the placeholder line is removed so the argument is not passed.
+func setProvisionerStrictTopologyArg(yamlString, enabled string) string {
+	if strings.EqualFold(strings.TrimSpace(enabled), "true") {
+		return strings.ReplaceAll(yamlString, CSIPmaxStrictTopologyArg, "--strict-topology")
+	}
+	lines := strings.Split(yamlString, "\n")
+	kept := lines[:0]
+	for _, line := range lines {
+		if !strings.Contains(line, CSIPmaxStrictTopologyArg) {
+			kept = append(kept, line)
+		}
+	}
+	return strings.Join(kept, "\n")
 }
 
 // GetProxyAuthTokenSecretName returns the auth token secret name from the CR env vars.

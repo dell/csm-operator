@@ -1,0 +1,16 @@
+# Copyright © 2026 Dell Inc. or its subsidiaries. All Rights Reserved.
+#
+# Kustomize root for OpenShift: the base policy PLUS the privileged-SCC `use` check
+# Apply this INSTEAD of the base root on OpenShift.
+#
+# Build:  kustomize build config/authorization-boundary-policy/ocp
+# Static: make static-policy  (writes deploy/authorization-boundary-policy-ocp.yaml, which
+#         already contains the base policy)
+#
+# Both policies carry the <OPERATOR_NAMESPACE> and <OPERATOR_SA_NAME> placeholders in their
+# operator-ServiceAccount exclusion. This build leaves them unresolved; `make static-policy`
+# substitutes them in both policies at once. See README.md in this directory.
+bases:
+  - ../base
+resources:
+  - policy-ocp.yaml

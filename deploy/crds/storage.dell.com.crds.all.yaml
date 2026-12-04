@@ -81,6 +81,7 @@ spec:
                         authorizationController:
                           description: AuthorizationController is the image tag for
                             the container
+                          pattern: ^[a-zA-Z0-9._/:@+-]*$
                           type: string
                         authorizationControllerReplicas:
                           description: AuthorizationControllerReplicas is the number
@@ -96,6 +97,7 @@ spec:
                           type: string
                         commander:
                           description: Commander is the image tag for the Container
+                          pattern: ^[a-zA-Z0-9._/:@+-]*$
                           type: string
                         configSecretProviderClass:
                           description: |-
@@ -165,7 +167,9 @@ spec:
                                     description: Selects a key of a ConfigMap.
                                     properties:
                                       key:
-                                        description: The key to select.
+                                        description: |-
+                                          The key to select from the ConfigMap's Data field.
+                                          Keys in the BinaryData field are not currently propagated to container env vars.
                                         type: string
                                       name:
                                         default: ""
@@ -321,6 +325,7 @@ spec:
                           type: string
                         image:
                           description: Image is the image tag for the Container
+                          pattern: ^[a-zA-Z0-9._/:@+-]*$
                           type: string
                         imagePullPolicy:
                           description: ImagePullPolicy is the image pull policy for
@@ -341,10 +346,18 @@ spec:
                             Selector which must match a node's labels for the pod to be scheduled on that node.
                           type: object
                         opa:
-                          description: Opa is the image tag for the Container
+                          description: |-
+                            Opa is the image tag for the Container.
+                            This field is deprecated and ignored for authorization v2.7.0 and later, which evaluate
+                            policies in-process; it is only used by earlier versions and will be removed in a future release.
+                          pattern: ^[a-zA-Z0-9._/:@+-]*$
                           type: string
                         opaKubeMgmt:
-                          description: OpaKubeMgmt is the image tag for the Container
+                          description: |-
+                            OpaKubeMgmt is the image tag for the Container.
+                            This field is deprecated and ignored for authorization v2.7.0 and later, which evaluate
+                            policies in-process; it is only used by earlier versions and will be removed in a future release.
+                          pattern: ^[a-zA-Z0-9._/:@+-]*$
                           type: string
                         openTelemetryCollectorAddress:
                           description: OpenTelemetryCollectorAddress is the address
@@ -419,6 +432,7 @@ spec:
                           type: array
                         proxyService:
                           description: ProxyService is the image tag for the Container
+                          pattern: ^[a-zA-Z0-9._/:@+-]*$
                           type: string
                         proxyServiceReplicas:
                           description: ProxyServiceReplicas is the number of replicas
@@ -426,6 +440,7 @@ spec:
                           type: integer
                         redis:
                           description: Redis is the image tag for the Container
+                          pattern: ^[a-zA-Z0-9._/:@+-]*$
                           type: string
                         redisCommander:
                           description: RedisCommander is the name of the redis deployment
@@ -487,6 +502,7 @@ spec:
                           type: string
                         roleService:
                           description: RoleService is the image tag for the Container
+                          pattern: ^[a-zA-Z0-9._/:@+-]*$
                           type: string
                         roleServiceReplicas:
                           description: RoleServiceReplicas is the number of replicas
@@ -547,6 +563,7 @@ spec:
                           type: boolean
                         storageService:
                           description: StorageService is the image tag for the Container
+                          pattern: ^[a-zA-Z0-9._/:@+-]*$
                           type: string
                         storageServiceReplicas:
                           description: StorageServiceReplicas is the number of replicas
@@ -554,6 +571,7 @@ spec:
                           type: integer
                         tenantService:
                           description: TenantService is the image tag for the Container
+                          pattern: ^[a-zA-Z0-9._/:@+-]*$
                           type: string
                         tenantServiceReplicas:
                           description: TenantServiceReplicas is the number of replicas
@@ -643,10 +661,21 @@ spec:
                             description: VolumeMount describes a mounting of a Volume
                               within a container.
                             properties:
-                              mountPath:
+                              bindMountOptions:
                                 description: |-
-                                  Path within the container at which the volume should be mounted.  Must
-                                  not contain ':'.
+                                  bindMountOptions is the list of additional bind mount options to apply when
+                                  mounting this volume into the container. Allowed values are noexec,
+                                  nodev, and nosuid. These are Linux mount options and have no effect on
+                                  Windows nodes.
+                                  This field is not supported with image volumes.
+                                  This is an alpha field and requires enabling the VolumeBindMountOptions feature gate.
+                                items:
+                                  type: string
+                                type: array
+                                x-kubernetes-list-type: set
+                              mountPath:
+                                description: Path within the container at which the
+                                  volume should be mounted.
                                 type: string
                               mountPropagation:
                                 description: |-
@@ -719,6 +748,7 @@ spec:
                         authorizationController:
                           description: AuthorizationController is the image tag for
                             the container
+                          pattern: ^[a-zA-Z0-9._/:@+-]*$
                           type: string
                         authorizationControllerReplicas:
                           description: AuthorizationControllerReplicas is the number
@@ -734,6 +764,7 @@ spec:
                           type: string
                         commander:
                           description: Commander is the image tag for the Container
+                          pattern: ^[a-zA-Z0-9._/:@+-]*$
                           type: string
                         configSecretProviderClass:
                           description: |-
@@ -803,7 +834,9 @@ spec:
                                     description: Selects a key of a ConfigMap.
                                     properties:
                                       key:
-                                        description: The key to select.
+                                        description: |-
+                                          The key to select from the ConfigMap's Data field.
+                                          Keys in the BinaryData field are not currently propagated to container env vars.
                                         type: string
                                       name:
                                         default: ""
@@ -959,6 +992,7 @@ spec:
                           type: string
                         image:
                           description: Image is the image tag for the Container
+                          pattern: ^[a-zA-Z0-9._/:@+-]*$
                           type: string
                         imagePullPolicy:
                           description: ImagePullPolicy is the image pull policy for
@@ -979,10 +1013,18 @@ spec:
                             Selector which must match a node's labels for the pod to be scheduled on that node.
                           type: object
                         opa:
-                          description: Opa is the image tag for the Container
+                          description: |-
+                            Opa is the image tag for the Container.
+                            This field is deprecated and ignored for authorization v2.7.0 and later, which evaluate
+                            policies in-process; it is only used by earlier versions and will be removed in a future release.
+                          pattern: ^[a-zA-Z0-9._/:@+-]*$
                           type: string
                         opaKubeMgmt:
-                          description: OpaKubeMgmt is the image tag for the Container
+                          description: |-
+                            OpaKubeMgmt is the image tag for the Container.
+                            This field is deprecated and ignored for authorization v2.7.0 and later, which evaluate
+                            policies in-process; it is only used by earlier versions and will be removed in a future release.
+                          pattern: ^[a-zA-Z0-9._/:@+-]*$
                           type: string
                         openTelemetryCollectorAddress:
                           description: OpenTelemetryCollectorAddress is the address
@@ -1057,6 +1099,7 @@ spec:
                           type: array
                         proxyService:
                           description: ProxyService is the image tag for the Container
+                          pattern: ^[a-zA-Z0-9._/:@+-]*$
                           type: string
                         proxyServiceReplicas:
                           description: ProxyServiceReplicas is the number of replicas
@@ -1064,6 +1107,7 @@ spec:
                           type: integer
                         redis:
                           description: Redis is the image tag for the Container
+                          pattern: ^[a-zA-Z0-9._/:@+-]*$
                           type: string
                         redisCommander:
                           description: RedisCommander is the name of the redis deployment
@@ -1125,6 +1169,7 @@ spec:
                           type: string
                         roleService:
                           description: RoleService is the image tag for the Container
+                          pattern: ^[a-zA-Z0-9._/:@+-]*$
                           type: string
                         roleServiceReplicas:
                           description: RoleServiceReplicas is the number of replicas
@@ -1185,6 +1230,7 @@ spec:
                           type: boolean
                         storageService:
                           description: StorageService is the image tag for the Container
+                          pattern: ^[a-zA-Z0-9._/:@+-]*$
                           type: string
                         storageServiceReplicas:
                           description: StorageServiceReplicas is the number of replicas
@@ -1192,6 +1238,7 @@ spec:
                           type: integer
                         tenantService:
                           description: TenantService is the image tag for the Container
+                          pattern: ^[a-zA-Z0-9._/:@+-]*$
                           type: string
                         tenantServiceReplicas:
                           description: TenantServiceReplicas is the number of replicas
@@ -1281,10 +1328,21 @@ spec:
                             description: VolumeMount describes a mounting of a Volume
                               within a container.
                             properties:
-                              mountPath:
+                              bindMountOptions:
                                 description: |-
-                                  Path within the container at which the volume should be mounted.  Must
-                                  not contain ':'.
+                                  bindMountOptions is the list of additional bind mount options to apply when
+                                  mounting this volume into the container. Allowed values are noexec,
+                                  nodev, and nosuid. These are Linux mount options and have no effect on
+                                  Windows nodes.
+                                  This field is not supported with image volumes.
+                                  This is an alpha field and requires enabling the VolumeBindMountOptions feature gate.
+                                items:
+                                  type: string
+                                type: array
+                                x-kubernetes-list-type: set
+                              mountPath:
+                                description: Path within the container at which the
+                                  volume should be mounted.
                                 type: string
                               mountPropagation:
                                 description: |-
@@ -1346,6 +1404,8 @@ spec:
                         fSGroupPolicy:
                           type: string
                         storageCapacity:
+                          description: StorageCapacity is a pointer so that an explicit
+                            false is preserved when the CR is serialized.
                           type: boolean
                       type: object
                     csiDriverType:
@@ -1374,6 +1434,7 @@ spec:
                           authorizationController:
                             description: AuthorizationController is the image tag
                               for the container
+                            pattern: ^[a-zA-Z0-9._/:@+-]*$
                             type: string
                           authorizationControllerReplicas:
                             description: AuthorizationControllerReplicas is the number
@@ -1389,6 +1450,7 @@ spec:
                             type: string
                           commander:
                             description: Commander is the image tag for the Container
+                            pattern: ^[a-zA-Z0-9._/:@+-]*$
                             type: string
                           configSecretProviderClass:
                             description: |-
@@ -1459,7 +1521,9 @@ spec:
                                       description: Selects a key of a ConfigMap.
                                       properties:
                                         key:
-                                          description: The key to select.
+                                          description: |-
+                                            The key to select from the ConfigMap's Data field.
+                                            Keys in the BinaryData field are not currently propagated to container env vars.
                                           type: string
                                         name:
                                           default: ""
@@ -1616,6 +1680,7 @@ spec:
                             type: string
                           image:
                             description: Image is the image tag for the Container
+                            pattern: ^[a-zA-Z0-9._/:@+-]*$
                             type: string
                           imagePullPolicy:
                             description: ImagePullPolicy is the image pull policy
@@ -1636,10 +1701,18 @@ spec:
                               Selector which must match a node's labels for the pod to be scheduled on that node.
                             type: object
                           opa:
-                            description: Opa is the image tag for the Container
+                            description: |-
+                              Opa is the image tag for the Container.
+                              This field is deprecated and ignored for authorization v2.7.0 and later, which evaluate
+                              policies in-process; it is only used by earlier versions and will be removed in a future release.
+                            pattern: ^[a-zA-Z0-9._/:@+-]*$
                             type: string
                           opaKubeMgmt:
-                            description: OpaKubeMgmt is the image tag for the Container
+                            description: |-
+                              OpaKubeMgmt is the image tag for the Container.
+                              This field is deprecated and ignored for authorization v2.7.0 and later, which evaluate
+                              policies in-process; it is only used by earlier versions and will be removed in a future release.
+                            pattern: ^[a-zA-Z0-9._/:@+-]*$
                             type: string
                           openTelemetryCollectorAddress:
                             description: OpenTelemetryCollectorAddress is the address
@@ -1715,6 +1788,7 @@ spec:
                             type: array
                           proxyService:
                             description: ProxyService is the image tag for the Container
+                            pattern: ^[a-zA-Z0-9._/:@+-]*$
                             type: string
                           proxyServiceReplicas:
                             description: ProxyServiceReplicas is the number of replicas
@@ -1722,6 +1796,7 @@ spec:
                             type: integer
                           redis:
                             description: Redis is the image tag for the Container
+                            pattern: ^[a-zA-Z0-9._/:@+-]*$
                             type: string
                           redisCommander:
                             description: RedisCommander is the name of the redis deployment
@@ -1785,6 +1860,7 @@ spec:
                             type: string
                           roleService:
                             description: RoleService is the image tag for the Container
+                            pattern: ^[a-zA-Z0-9._/:@+-]*$
                             type: string
                           roleServiceReplicas:
                             description: RoleServiceReplicas is the number of replicas
@@ -1846,6 +1922,7 @@ spec:
                             type: boolean
                           storageService:
                             description: StorageService is the image tag for the Container
+                            pattern: ^[a-zA-Z0-9._/:@+-]*$
                             type: string
                           storageServiceReplicas:
                             description: StorageServiceReplicas is the number of replicas
@@ -1853,6 +1930,7 @@ spec:
                             type: integer
                           tenantService:
                             description: TenantService is the image tag for the Container
+                            pattern: ^[a-zA-Z0-9._/:@+-]*$
                             type: string
                           tenantServiceReplicas:
                             description: TenantServiceReplicas is the number of replicas
@@ -1943,10 +2021,21 @@ spec:
                               description: VolumeMount describes a mounting of a Volume
                                 within a container.
                               properties:
-                                mountPath:
+                                bindMountOptions:
                                   description: |-
-                                    Path within the container at which the volume should be mounted.  Must
-                                    not contain ':'.
+                                    bindMountOptions is the list of additional bind mount options to apply when
+                                    mounting this volume into the container. Allowed values are noexec,
+                                    nodev, and nosuid. These are Linux mount options and have no effect on
+                                    Windows nodes.
+                                    This field is not supported with image volumes.
+                                    This is an alpha field and requires enabling the VolumeBindMountOptions feature gate.
+                                  items:
+                                    type: string
+                                  type: array
+                                  x-kubernetes-list-type: set
+                                mountPath:
+                                  description: Path within the container at which
+                                    the volume should be mounted.
                                   type: string
                                 mountPropagation:
                                   description: |-
@@ -2448,6 +2537,7 @@ spec:
                         authorizationController:
                           description: AuthorizationController is the image tag for
                             the container
+                          pattern: ^[a-zA-Z0-9._/:@+-]*$
                           type: string
                         authorizationControllerReplicas:
                           description: AuthorizationControllerReplicas is the number
@@ -2463,6 +2553,7 @@ spec:
                           type: string
                         commander:
                           description: Commander is the image tag for the Container
+                          pattern: ^[a-zA-Z0-9._/:@+-]*$
                           type: string
                         configSecretProviderClass:
                           description: |-
@@ -2532,7 +2623,9 @@ spec:
                                     description: Selects a key of a ConfigMap.
                                     properties:
                                       key:
-                                        description: The key to select.
+                                        description: |-
+                                          The key to select from the ConfigMap's Data field.
+                                          Keys in the BinaryData field are not currently propagated to container env vars.
                                         type: string
                                       name:
                                         default: ""
@@ -2688,6 +2781,7 @@ spec:
                           type: string
                         image:
                           description: Image is the image tag for the Container
+                          pattern: ^[a-zA-Z0-9._/:@+-]*$
                           type: string
                         imagePullPolicy:
                           description: ImagePullPolicy is the image pull policy for
@@ -2708,10 +2802,18 @@ spec:
                             Selector which must match a node's labels for the pod to be scheduled on that node.
                           type: object
                         opa:
-                          description: Opa is the image tag for the Container
+                          description: |-
+                            Opa is the image tag for the Container.
+                            This field is deprecated and ignored for authorization v2.7.0 and later, which evaluate
+                            policies in-process; it is only used by earlier versions and will be removed in a future release.
+                          pattern: ^[a-zA-Z0-9._/:@+-]*$
                           type: string
                         opaKubeMgmt:
-                          description: OpaKubeMgmt is the image tag for the Container
+                          description: |-
+                            OpaKubeMgmt is the image tag for the Container.
+                            This field is deprecated and ignored for authorization v2.7.0 and later, which evaluate
+                            policies in-process; it is only used by earlier versions and will be removed in a future release.
+                          pattern: ^[a-zA-Z0-9._/:@+-]*$
                           type: string
                         openTelemetryCollectorAddress:
                           description: OpenTelemetryCollectorAddress is the address
@@ -2786,6 +2888,7 @@ spec:
                           type: array
                         proxyService:
                           description: ProxyService is the image tag for the Container
+                          pattern: ^[a-zA-Z0-9._/:@+-]*$
                           type: string
                         proxyServiceReplicas:
                           description: ProxyServiceReplicas is the number of replicas
@@ -2793,6 +2896,7 @@ spec:
                           type: integer
                         redis:
                           description: Redis is the image tag for the Container
+                          pattern: ^[a-zA-Z0-9._/:@+-]*$
                           type: string
                         redisCommander:
                           description: RedisCommander is the name of the redis deployment
@@ -2854,6 +2958,7 @@ spec:
                           type: string
                         roleService:
                           description: RoleService is the image tag for the Container
+                          pattern: ^[a-zA-Z0-9._/:@+-]*$
                           type: string
                         roleServiceReplicas:
                           description: RoleServiceReplicas is the number of replicas
@@ -2914,6 +3019,7 @@ spec:
                           type: boolean
                         storageService:
                           description: StorageService is the image tag for the Container
+                          pattern: ^[a-zA-Z0-9._/:@+-]*$
                           type: string
                         storageServiceReplicas:
                           description: StorageServiceReplicas is the number of replicas
@@ -2921,6 +3027,7 @@ spec:
                           type: integer
                         tenantService:
                           description: TenantService is the image tag for the Container
+                          pattern: ^[a-zA-Z0-9._/:@+-]*$
                           type: string
                         tenantServiceReplicas:
                           description: TenantServiceReplicas is the number of replicas
@@ -3010,10 +3117,21 @@ spec:
                             description: VolumeMount describes a mounting of a Volume
                               within a container.
                             properties:
-                              mountPath:
+                              bindMountOptions:
                                 description: |-
-                                  Path within the container at which the volume should be mounted.  Must
-                                  not contain ':'.
+                                  bindMountOptions is the list of additional bind mount options to apply when
+                                  mounting this volume into the container. Allowed values are noexec,
+                                  nodev, and nosuid. These are Linux mount options and have no effect on
+                                  Windows nodes.
+                                  This field is not supported with image volumes.
+                                  This is an alpha field and requires enabling the VolumeBindMountOptions feature gate.
+                                items:
+                                  type: string
+                                type: array
+                                x-kubernetes-list-type: set
+                              mountPath:
+                                description: Path within the container at which the
+                                  volume should be mounted.
                                 type: string
                               mountPropagation:
                                 description: |-
@@ -3088,6 +3206,7 @@ spec:
                           authorizationController:
                             description: AuthorizationController is the image tag
                               for the container
+                            pattern: ^[a-zA-Z0-9._/:@+-]*$
                             type: string
                           authorizationControllerReplicas:
                             description: AuthorizationControllerReplicas is the number
@@ -3103,6 +3222,7 @@ spec:
                             type: string
                           commander:
                             description: Commander is the image tag for the Container
+                            pattern: ^[a-zA-Z0-9._/:@+-]*$
                             type: string
                           configSecretProviderClass:
                             description: |-
@@ -3173,7 +3293,9 @@ spec:
                                       description: Selects a key of a ConfigMap.
                                       properties:
                                         key:
-                                          description: The key to select.
+                                          description: |-
+                                            The key to select from the ConfigMap's Data field.
+                                            Keys in the BinaryData field are not currently propagated to container env vars.
                                           type: string
                                         name:
                                           default: ""
@@ -3330,6 +3452,7 @@ spec:
                             type: string
                           image:
                             description: Image is the image tag for the Container
+                            pattern: ^[a-zA-Z0-9._/:@+-]*$
                             type: string
                           imagePullPolicy:
                             description: ImagePullPolicy is the image pull policy
@@ -3350,10 +3473,18 @@ spec:
                               Selector which must match a node's labels for the pod to be scheduled on that node.
                             type: object
                           opa:
-                            description: Opa is the image tag for the Container
+                            description: |-
+                              Opa is the image tag for the Container.
+                              This field is deprecated and ignored for authorization v2.7.0 and later, which evaluate
+                              policies in-process; it is only used by earlier versions and will be removed in a future release.
+                            pattern: ^[a-zA-Z0-9._/:@+-]*$
                             type: string
                           opaKubeMgmt:
-                            description: OpaKubeMgmt is the image tag for the Container
+                            description: |-
+                              OpaKubeMgmt is the image tag for the Container.
+                              This field is deprecated and ignored for authorization v2.7.0 and later, which evaluate
+                              policies in-process; it is only used by earlier versions and will be removed in a future release.
+                            pattern: ^[a-zA-Z0-9._/:@+-]*$
                             type: string
                           openTelemetryCollectorAddress:
                             description: OpenTelemetryCollectorAddress is the address
@@ -3429,6 +3560,7 @@ spec:
                             type: array
                           proxyService:
                             description: ProxyService is the image tag for the Container
+                            pattern: ^[a-zA-Z0-9._/:@+-]*$
                             type: string
                           proxyServiceReplicas:
                             description: ProxyServiceReplicas is the number of replicas
@@ -3436,6 +3568,7 @@ spec:
                             type: integer
                           redis:
                             description: Redis is the image tag for the Container
+                            pattern: ^[a-zA-Z0-9._/:@+-]*$
                             type: string
                           redisCommander:
                             description: RedisCommander is the name of the redis deployment
@@ -3499,6 +3632,7 @@ spec:
                             type: string
                           roleService:
                             description: RoleService is the image tag for the Container
+                            pattern: ^[a-zA-Z0-9._/:@+-]*$
                             type: string
                           roleServiceReplicas:
                             description: RoleServiceReplicas is the number of replicas
@@ -3560,6 +3694,7 @@ spec:
                             type: boolean
                           storageService:
                             description: StorageService is the image tag for the Container
+                            pattern: ^[a-zA-Z0-9._/:@+-]*$
                             type: string
                           storageServiceReplicas:
                             description: StorageServiceReplicas is the number of replicas
@@ -3567,6 +3702,7 @@ spec:
                             type: integer
                           tenantService:
                             description: TenantService is the image tag for the Container
+                            pattern: ^[a-zA-Z0-9._/:@+-]*$
                             type: string
                           tenantServiceReplicas:
                             description: TenantServiceReplicas is the number of replicas
@@ -3657,10 +3793,21 @@ spec:
                               description: VolumeMount describes a mounting of a Volume
                                 within a container.
                               properties:
-                                mountPath:
+                                bindMountOptions:
                                   description: |-
-                                    Path within the container at which the volume should be mounted.  Must
-                                    not contain ':'.
+                                    bindMountOptions is the list of additional bind mount options to apply when
+                                    mounting this volume into the container. Allowed values are noexec,
+                                    nodev, and nosuid. These are Linux mount options and have no effect on
+                                    Windows nodes.
+                                    This field is not supported with image volumes.
+                                    This is an alpha field and requires enabling the VolumeBindMountOptions feature gate.
+                                  items:
+                                    type: string
+                                  type: array
+                                  x-kubernetes-list-type: set
+                                mountPath:
+                                  description: Path within the container at which
+                                    the volume should be mounted.
                                   type: string
                                 mountPropagation:
                                   description: |-
@@ -3760,6 +3907,7 @@ spec:
                             authorizationController:
                               description: AuthorizationController is the image tag
                                 for the container
+                              pattern: ^[a-zA-Z0-9._/:@+-]*$
                               type: string
                             authorizationControllerReplicas:
                               description: AuthorizationControllerReplicas is the
@@ -3776,6 +3924,7 @@ spec:
                               type: string
                             commander:
                               description: Commander is the image tag for the Container
+                              pattern: ^[a-zA-Z0-9._/:@+-]*$
                               type: string
                             configSecretProviderClass:
                               description: |-
@@ -3847,7 +3996,9 @@ spec:
                                         description: Selects a key of a ConfigMap.
                                         properties:
                                           key:
-                                            description: The key to select.
+                                            description: |-
+                                              The key to select from the ConfigMap's Data field.
+                                              Keys in the BinaryData field are not currently propagated to container env vars.
                                             type: string
                                           name:
                                             default: ""
@@ -4006,6 +4157,7 @@ spec:
                               type: string
                             image:
                               description: Image is the image tag for the Container
+                              pattern: ^[a-zA-Z0-9._/:@+-]*$
                               type: string
                             imagePullPolicy:
                               description: ImagePullPolicy is the image pull policy
@@ -4026,10 +4178,18 @@ spec:
                                 Selector which must match a node's labels for the pod to be scheduled on that node.
                               type: object
                             opa:
-                              description: Opa is the image tag for the Container
+                              description: |-
+                                Opa is the image tag for the Container.
+                                This field is deprecated and ignored for authorization v2.7.0 and later, which evaluate
+                                policies in-process; it is only used by earlier versions and will be removed in a future release.
+                              pattern: ^[a-zA-Z0-9._/:@+-]*$
                               type: string
                             opaKubeMgmt:
-                              description: OpaKubeMgmt is the image tag for the Container
+                              description: |-
+                                OpaKubeMgmt is the image tag for the Container.
+                                This field is deprecated and ignored for authorization v2.7.0 and later, which evaluate
+                                policies in-process; it is only used by earlier versions and will be removed in a future release.
+                              pattern: ^[a-zA-Z0-9._/:@+-]*$
                               type: string
                             openTelemetryCollectorAddress:
                               description: OpenTelemetryCollectorAddress is the address
@@ -4106,6 +4266,7 @@ spec:
                               type: array
                             proxyService:
                               description: ProxyService is the image tag for the Container
+                              pattern: ^[a-zA-Z0-9._/:@+-]*$
                               type: string
                             proxyServiceReplicas:
                               description: ProxyServiceReplicas is the number of replicas
@@ -4113,6 +4274,7 @@ spec:
                               type: integer
                             redis:
                               description: Redis is the image tag for the Container
+                              pattern: ^[a-zA-Z0-9._/:@+-]*$
                               type: string
                             redisCommander:
                               description: RedisCommander is the name of the redis
@@ -4177,6 +4339,7 @@ spec:
                               type: string
                             roleService:
                               description: RoleService is the image tag for the Container
+                              pattern: ^[a-zA-Z0-9._/:@+-]*$
                               type: string
                             roleServiceReplicas:
                               description: RoleServiceReplicas is the number of replicas
@@ -4239,6 +4402,7 @@ spec:
                             storageService:
                               description: StorageService is the image tag for the
                                 Container
+                              pattern: ^[a-zA-Z0-9._/:@+-]*$
                               type: string
                             storageServiceReplicas:
                               description: StorageServiceReplicas is the number of
@@ -4247,6 +4411,7 @@ spec:
                             tenantService:
                               description: TenantService is the image tag for the
                                 Container
+                              pattern: ^[a-zA-Z0-9._/:@+-]*$
                               type: string
                             tenantServiceReplicas:
                               description: TenantServiceReplicas is the number of
@@ -4337,10 +4502,21 @@ spec:
                                 description: VolumeMount describes a mounting of a
                                   Volume within a container.
                                 properties:
-                                  mountPath:
+                                  bindMountOptions:
                                     description: |-
-                                      Path within the container at which the volume should be mounted.  Must
-                                      not contain ':'.
+                                      bindMountOptions is the list of additional bind mount options to apply when
+                                      mounting this volume into the container. Allowed values are noexec,
+                                      nodev, and nosuid. These are Linux mount options and have no effect on
+                                      Windows nodes.
+                                      This field is not supported with image volumes.
+                                      This is an alpha field and requires enabling the VolumeBindMountOptions feature gate.
+                                    items:
+                                      type: string
+                                    type: array
+                                    x-kubernetes-list-type: set
+                                  mountPath:
+                                    description: Path within the container at which
+                                      the volume should be mounted.
                                     type: string
                                   mountPropagation:
                                     description: |-
@@ -4426,6 +4602,7 @@ spec:
                             authorizationController:
                               description: AuthorizationController is the image tag
                                 for the container
+                              pattern: ^[a-zA-Z0-9._/:@+-]*$
                               type: string
                             authorizationControllerReplicas:
                               description: AuthorizationControllerReplicas is the
@@ -4442,6 +4619,7 @@ spec:
                               type: string
                             commander:
                               description: Commander is the image tag for the Container
+                              pattern: ^[a-zA-Z0-9._/:@+-]*$
                               type: string
                             configSecretProviderClass:
                               description: |-
@@ -4513,7 +4691,9 @@ spec:
                                         description: Selects a key of a ConfigMap.
                                         properties:
                                           key:
-                                            description: The key to select.
+                                            description: |-
+                                              The key to select from the ConfigMap's Data field.
+                                              Keys in the BinaryData field are not currently propagated to container env vars.
                                             type: string
                                           name:
                                             default: ""
@@ -4672,6 +4852,7 @@ spec:
                               type: string
                             image:
                               description: Image is the image tag for the Container
+                              pattern: ^[a-zA-Z0-9._/:@+-]*$
                               type: string
                             imagePullPolicy:
                               description: ImagePullPolicy is the image pull policy
@@ -4692,10 +4873,18 @@ spec:
                                 Selector which must match a node's labels for the pod to be scheduled on that node.
                               type: object
                             opa:
-                              description: Opa is the image tag for the Container
+                              description: |-
+                                Opa is the image tag for the Container.
+                                This field is deprecated and ignored for authorization v2.7.0 and later, which evaluate
+                                policies in-process; it is only used by earlier versions and will be removed in a future release.
+                              pattern: ^[a-zA-Z0-9._/:@+-]*$
                               type: string
                             opaKubeMgmt:
-                              description: OpaKubeMgmt is the image tag for the Container
+                              description: |-
+                                OpaKubeMgmt is the image tag for the Container.
+                                This field is deprecated and ignored for authorization v2.7.0 and later, which evaluate
+                                policies in-process; it is only used by earlier versions and will be removed in a future release.
+                              pattern: ^[a-zA-Z0-9._/:@+-]*$
                               type: string
                             openTelemetryCollectorAddress:
                               description: OpenTelemetryCollectorAddress is the address
@@ -4772,6 +4961,7 @@ spec:
                               type: array
                             proxyService:
                               description: ProxyService is the image tag for the Container
+                              pattern: ^[a-zA-Z0-9._/:@+-]*$
                               type: string
                             proxyServiceReplicas:
                               description: ProxyServiceReplicas is the number of replicas
@@ -4779,6 +4969,7 @@ spec:
                               type: integer
                             redis:
                               description: Redis is the image tag for the Container
+                              pattern: ^[a-zA-Z0-9._/:@+-]*$
                               type: string
                             redisCommander:
                               description: RedisCommander is the name of the redis
@@ -4843,6 +5034,7 @@ spec:
                               type: string
                             roleService:
                               description: RoleService is the image tag for the Container
+                              pattern: ^[a-zA-Z0-9._/:@+-]*$
                               type: string
                             roleServiceReplicas:
                               description: RoleServiceReplicas is the number of replicas
@@ -4905,6 +5097,7 @@ spec:
                             storageService:
                               description: StorageService is the image tag for the
                                 Container
+                              pattern: ^[a-zA-Z0-9._/:@+-]*$
                               type: string
                             storageServiceReplicas:
                               description: StorageServiceReplicas is the number of
@@ -4913,6 +5106,7 @@ spec:
                             tenantService:
                               description: TenantService is the image tag for the
                                 Container
+                              pattern: ^[a-zA-Z0-9._/:@+-]*$
                               type: string
                             tenantServiceReplicas:
                               description: TenantServiceReplicas is the number of
@@ -5003,10 +5197,21 @@ spec:
                                 description: VolumeMount describes a mounting of a
                                   Volume within a container.
                                 properties:
-                                  mountPath:
+                                  bindMountOptions:
                                     description: |-
-                                      Path within the container at which the volume should be mounted.  Must
-                                      not contain ':'.
+                                      bindMountOptions is the list of additional bind mount options to apply when
+                                      mounting this volume into the container. Allowed values are noexec,
+                                      nodev, and nosuid. These are Linux mount options and have no effect on
+                                      Windows nodes.
+                                      This field is not supported with image volumes.
+                                      This is an alpha field and requires enabling the VolumeBindMountOptions feature gate.
+                                    items:
+                                      type: string
+                                    type: array
+                                    x-kubernetes-list-type: set
+                                  mountPath:
+                                    description: Path within the container at which
+                                      the volume should be mounted.
                                     type: string
                                   mountPropagation:
                                     description: |-
@@ -5336,6 +5541,34 @@ spec:
                   rule: "!(has(self.driver) && has(self.driver.configVersion) && self.driver.configVersion
                     != \"\" && has(self.modules) && self.modules.exists(m, has(m.initContainer)
                     && m.initContainer.exists(ic, has(ic.image) && ic.image != \"\")))"
+                - message: authorization proxy-server image overrides are forbidden
+                    when spec.driver.configVersion is set
+                  rule: "!(has(self.driver) && has(self.driver.configVersion) && self.driver.configVersion
+                    != \"\" && has(self.modules) && self.modules.exists(m, has(m.components)
+                    && m.components.exists(c, (has(c.proxyService) && c.proxyService
+                    != \"\") || (has(c.tenantService) && c.tenantService != \"\")
+                    || (has(c.roleService) && c.roleService != \"\") || (has(c.storageService)
+                    && c.storageService != \"\") || (has(c.authorizationController)
+                    && c.authorizationController != \"\") || (has(c.redis) && c.redis
+                    != \"\") || (has(c.commander) && c.commander != \"\") || (has(c.opa)
+                    && c.opa != \"\") || (has(c.opaKubeMgmt) && c.opaKubeMgmt != \"\"))))"
+                - message: authorization proxy-server image overrides are forbidden
+                    when spec.version is set
+                  rule: "!(has(self.version) && self.version != \"\" && has(self.modules)
+                    && self.modules.exists(m, has(m.components) && m.components.exists(c,
+                    (has(c.proxyService) && c.proxyService != \"\") || (has(c.tenantService)
+                    && c.tenantService != \"\") || (has(c.roleService) && c.roleService
+                    != \"\") || (has(c.storageService) && c.storageService != \"\")
+                    || (has(c.authorizationController) && c.authorizationController
+                    != \"\") || (has(c.redis) && c.redis != \"\") || (has(c.commander)
+                    && c.commander != \"\") || (has(c.opa) && c.opa != \"\") || (has(c.opaKubeMgmt)
+                    && c.opaKubeMgmt != \"\"))))"
+                - message: env NGINX_PROXY_IMAGE is forbidden when spec.driver.configVersion
+                    is set
+                  rule: "!(has(self.driver) && has(self.driver.configVersion) && self.driver.configVersion
+                    != \"\" && has(self.modules) && self.modules.exists(m, has(m.components)
+                    && m.components.exists(c, has(c.envs) && c.envs.exists(e, has(e.name)
+                    && e.name == \"NGINX_PROXY_IMAGE\"))))"
             status:
               description: ContainerStorageModuleStatus defines the observed state
                 of ContainerStorageModule

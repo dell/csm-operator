@@ -20,6 +20,9 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
+	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -38,6 +41,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/stretchr/testify/suite"
+	admissionv1 "k8s.io/api/admissionregistration/v1"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
@@ -256,6 +260,53 @@ func TestRemoveFinalizer(t *testing.T) {
 	r := &ContainerStorageModuleReconciler{}
 	err := r.removeFinalizer(context.Background(), &csmv1.ContainerStorageModule{})
 	assert.Nil(t, err)
+}
+
+func (suite *CSMControllerTestSuite) TestRemoveFinalizerRemovesExistingFinalizer() {
+	csm := shared.MakeCSM(csmName, suite.namespace, configVersion)
+	csm.Finalizers = []string{CSMFinalizerName}
+	require.NoError(suite.T(), suite.fakeClient.Create(ctx, &csm))
+
+	reconciler := suite.createReconciler()
+	require.NoError(suite.T(), reconciler.removeFinalizer(ctx, &csm))
+
+	found := &csmv1.ContainerStorageModule{}
+	require.NoError(suite.T(), suite.fakeClient.Get(ctx, client.ObjectKey{
+		Name:      csm.Name,
+		Namespace: csm.Namespace,
+	}, found))
+	assert.Empty(suite.T(), found.Finalizers)
+}
+
+func (suite *CSMControllerTestSuite) TestAddFinalizerAddsFinalizerAndCreatingStatus() {
+	csm := shared.MakeCSM(csmName, suite.namespace, configVersion)
+	require.NoError(suite.T(), suite.fakeClient.Create(ctx, &csm))
+
+	reconciler := suite.createReconciler()
+	require.NoError(suite.T(), reconciler.addFinalizer(ctx, &csm))
+
+	found := &csmv1.ContainerStorageModule{}
+	require.NoError(suite.T(), suite.fakeClient.Get(ctx, client.ObjectKey{
+		Name:      csm.Name,
+		Namespace: csm.Namespace,
+	}, found))
+	assert.Contains(suite.T(), found.Finalizers, CSMFinalizerName)
+	assert.Equal(suite.T(), constants.Creating, found.Status.State)
+}
+
+func (suite *CSMControllerTestSuite) TestRemoveFinalizerReturnsGetError() {
+	csm := shared.MakeCSM(csmName, suite.namespace, configVersion)
+	csm.Finalizers = []string{CSMFinalizerName}
+
+	reconciler := suite.createReconciler()
+	assert.Error(suite.T(), reconciler.removeFinalizer(ctx, &csm))
+}
+
+func (suite *CSMControllerTestSuite) TestAddFinalizerReturnsGetError() {
+	csm := shared.MakeCSM(csmName, suite.namespace, configVersion)
+
+	reconciler := suite.createReconciler()
+	assert.Error(suite.T(), reconciler.addFinalizer(ctx, &csm))
 }
 
 func TestSupportsDriverMetrics(t *testing.T) {
@@ -2176,11 +2227,12 @@ func (suite *CSMControllerTestSuite) TestCsmPreCheckModuleUnsupportedVersion() {
 	err = reconciler.PreChecks(ctx, &csm, operatorConfig)
 	assert.NotNil(suite.T(), err)
 
-	// Invalid : Authorization Proxy Server V2 to V1
+	// Invalid authorization proxy server version is rejected.
 	csm.Spec.Modules = getAuthProxyServer()
 	csm.Spec.Modules[0].ConfigVersion = "v1.0.0"
 	err = reconciler.PreChecks(ctx, &csm, operatorConfig)
-	assert.Nil(suite.T(), err)
+	assert.NotNil(suite.T(), err)
+	assert.Contains(suite.T(), err.Error(), "CSM authorization does not have")
 
 	// error in Replication
 	csm.Spec.Modules = getReplicaModule()
@@ -2833,12 +2885,52 @@ func (suite *CSMControllerTestSuite) deleteCSM(csmName string) {
 	}
 }
 
+// oldestObservabilityConfigVersion returns the oldest observability version directory in
+// operatorconfig, so tests that need an older supported version keep working when the release
+// tooling prunes old directories.
+func oldestObservabilityConfigVersion() string {
+	dir := filepath.Join("..", "operatorconfig", "moduleconfig", "observability")
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		panic(err)
+	}
+	re := regexp.MustCompile(`^v(\d+)\.(\d+)\.(\d+)$`)
+	type version struct {
+		name  string
+		parts [3]int
+	}
+	var versions []version
+	for _, e := range entries {
+		m := re.FindStringSubmatch(e.Name())
+		if !e.IsDir() || m == nil {
+			continue
+		}
+		v := version{name: e.Name()}
+		for i := range v.parts {
+			v.parts[i], _ = strconv.Atoi(m[i+1])
+		}
+		versions = append(versions, v)
+	}
+	if len(versions) == 0 {
+		panic("no version directories in " + dir)
+	}
+	sort.Slice(versions, func(i, j int) bool {
+		for k := range versions[i].parts {
+			if versions[i].parts[k] != versions[j].parts[k] {
+				return versions[i].parts[k] < versions[j].parts[k]
+			}
+		}
+		return false
+	})
+	return versions[0].name
+}
+
 func getObservabilityModule() []csmv1.Module {
 	return []csmv1.Module{
 		{
 			Name:          csmv1.Observability,
 			Enabled:       true,
-			ConfigVersion: "v1.14.0",
+			ConfigVersion: oldestObservabilityConfigVersion(),
 			Components: []csmv1.ContainerTemplate{
 				{
 					Name:    "topology",
@@ -3245,26 +3337,6 @@ func (suite *CSMControllerTestSuite) TestReconcileAuthorizationBadCert() {
 	assert.NotNil(suite.T(), err)
 
 	csm.Spec.Modules[0].Components = goodModules
-}
-
-func (suite *CSMControllerTestSuite) TestReconcileAuthorizationNginxIngress() {
-	csm := shared.MakeCSM(csmName, suite.namespace, shared.AuthServerConfigVersion)
-	csm.Spec.Modules = getAuthProxyServer()
-	reconciler := suite.createReconciler()
-
-	// Set authorization to pre-v2.5.0 so it takes the NginxIngressController path
-	csm.Spec.Modules[0].ConfigVersion = "v2.4.0"
-
-	// Disable cert-manager and proxy-server to reach the nginx path directly
-	for i, c := range csm.Spec.Modules[0].Components {
-		if c.Name == modules.AuthCertManagerComponent || c.Name == modules.AuthProxyServerComponent {
-			csm.Spec.Modules[0].Components[i].Enabled = &[]bool{false}[0]
-		}
-	}
-
-	// With v2.4.0 and nginx enabled, this should take the NginxIngressController path
-	err := reconciler.reconcileAuthorization(ctx, false, operatorConfig, csm, suite.fakeClient, operatorutils.VersionSpec{})
-	assert.Nil(suite.T(), err)
 }
 
 // TestInformerUpdateDefaultCase covers the default branch of informerUpdate (line 656-657)
@@ -3703,13 +3775,10 @@ func (suite *CSMControllerTestSuite) TestPreChecksZoneValidationError() {
 	err := suite.fakeClient.Create(ctx, &csm)
 	assert.Nil(suite.T(), err)
 
-	// Create valid secret so PrecheckPowerFlex succeeds
-	sec := shared.MakeSecret(csmName+"-config", suite.namespace, pFlexConfigVersion)
-	err = suite.fakeClient.Create(ctx, sec)
-	assert.Nil(suite.T(), err)
-
 	// Create invalid zone secret so ZoneValidation fails
-	zoneSec := shared.MakeSecretPowerFlexMultiZoneInvalid(csmName+"-config-zone", suite.namespace, pFlexConfigVersion)
+	zoneSec := shared.MakeSecretPowerFlexMultiZoneInvalid(csmName+"-config", suite.namespace, pFlexConfigVersion)
+	zoneSec.Data["config"] = []byte(strings.Replace(string(zoneSec.Data["config"]),
+		"2b11bb111111bb1b", "3c22cc222222cc2c", 1))
 	err = suite.fakeClient.Create(ctx, zoneSec)
 	assert.Nil(suite.T(), err)
 
@@ -3718,6 +3787,23 @@ func (suite *CSMControllerTestSuite) TestPreChecksZoneValidationError() {
 	// If PrecheckPowerFlex succeeds and ZoneValidation fails, we cover 1560-1562
 	// If PrecheckPowerFlex also fails, we still cover the powerflex path
 	assert.NotNil(suite.T(), err)
+	assert.Contains(suite.T(), err.Error(), "zone validation")
+}
+
+func (suite *CSMControllerTestSuite) TestPreChecksRejectsPowerFlexHostRootNVMeCLIPath() {
+	csm := shared.MakeCSM(csmName, suite.namespace, pFlexConfigVersion)
+	csm.Spec.Driver.CSIDriverType = csmv1.PowerFlex
+	csm.Spec.Driver.Node = &csmv1.ContainerTemplate{
+		Envs: []corev1.EnvVar{
+			{Name: "X_CSI_NVME_CLI_PATH", Value: "/nvme"},
+		},
+	}
+
+	reconciler := suite.createReconciler()
+	err := reconciler.PreChecks(ctx, &csm, operatorConfig)
+
+	require.Error(suite.T(), err)
+	assert.Contains(suite.T(), err.Error(), `X_CSI_NVME_CLI_PATH "/nvme" is not supported`)
 }
 
 // TestPreChecksCosiError covers line 1585-1587
@@ -3788,6 +3874,233 @@ func (suite *CSMControllerTestSuite) TestPreChecksImageAllowlistLoadError() {
 	err := reconciler.PreChecks(ctx, &csm, operatorConfig)
 	require.Error(suite.T(), err)
 	assert.Contains(suite.T(), err.Error(), "failed to load image allowlist")
+}
+
+// TestPreChecksImageAllowlistGetError proves PreChecks fails closed when the allowlist
+// ConfigMap cannot be read for a reason other than NotFound: the error is returned (with its
+// cause intact) rather than falling back to the built-in defaults, even for a CR that the
+// defaults would accept.
+func (suite *CSMControllerTestSuite) TestPreChecksImageAllowlistGetError() {
+	newCSM := func() *csmv1.ContainerStorageModule {
+		return &csmv1.ContainerStorageModule{
+			ObjectMeta: metav1.ObjectMeta{Name: csmName, Namespace: suite.namespace},
+			Spec: csmv1.ContainerStorageModuleSpec{
+				Driver:  csmv1.Driver{},
+				Modules: []csmv1.Module{{Name: csmv1.AuthorizationServer, Enabled: false}},
+			},
+		}
+	}
+	reconciler := suite.createReconciler()
+
+	// Control: with the allowlist ConfigMap absent (built-in defaults) this CR passes, so the
+	// failure below is caused by the read error alone.
+	require.NoError(suite.T(), reconciler.PreChecks(ctx, newCSM(), operatorConfig))
+
+	forbidden := k8sErrors.NewForbidden(schema.GroupResource{Resource: "configmaps"},
+		operatorutils.ImageAllowlistConfigMapName, errors.New("rbac denied"))
+	apiFailFunc = func(method string, obj runtime.Object) error {
+		if _, ok := obj.(*corev1.ConfigMap); ok && method == "Get" {
+			return forbidden
+		}
+		return nil
+	}
+	defer func() { apiFailFunc = nil }()
+
+	err := reconciler.PreChecks(ctx, newCSM(), operatorConfig)
+	require.Error(suite.T(), err)
+	assert.Contains(suite.T(), err.Error(), "failed to load image allowlist")
+	assert.Contains(suite.T(), err.Error(), operatorutils.ImageAllowlistConfigMapName)
+	// The cause must survive PreChecks' wrapping (%w), not just appear in the message.
+	assert.ErrorIs(suite.T(), err, forbidden)
+	assert.True(suite.T(), k8sErrors.IsForbidden(err))
+}
+
+// reconcileEvents reconciles the fake CR with k8s as the reconciler's client-go client (the
+// suite default when nil) and returns the events it recorded.
+func (suite *CSMControllerTestSuite) reconcileEvents(k8s kubernetes.Interface) []string {
+	return suite.reconcileEventsOn(k8s, false)
+}
+
+// reconcileEventsOn is reconcileEvents with the operator's detected platform set.
+func (suite *CSMControllerTestSuite) reconcileEventsOn(k8s kubernetes.Interface, isOpenShift bool) []string {
+	reconciler := suite.createReconciler()
+	reconciler.Config.IsOpenShift = isOpenShift
+	if k8s != nil {
+		reconciler.K8sClient = k8s
+	}
+	_, _ = reconciler.Reconcile(ctx, req)
+
+	recorder := reconciler.EventRecorder.(*record.FakeRecorder)
+	var events []string
+	for {
+		select {
+		case e := <-recorder.Events:
+			events = append(events, e)
+		default:
+			return events
+		}
+	}
+}
+
+func indexOfEvent(events []string, substr string) int {
+	for i, e := range events {
+		if strings.Contains(e, substr) {
+			return i
+		}
+	}
+	return -1
+}
+
+// TestReconcileWarnsWhenAuthzBoundaryPolicyMissing covers the Warning Event raised on the CR
+// when the authorization-boundary policy is definitively absent. The CR is made to fail its
+// prechecks (unsupported driver) to prove the warning is raised before they run.
+func (suite *CSMControllerTestSuite) TestReconcileWarnsWhenAuthzBoundaryPolicyMissing() {
+	suite.makeFakeResiliencyCSM(csmName, suite.namespace, false, append(getResiliencyModule(), getResiliencyModule()...), "unsupported-driver")
+
+	events := suite.reconcileEvents(kfake.NewSimpleClientset()) // no policy installed: NotFound
+
+	warn := indexOfEvent(events, operatorutils.AuthzBoundaryPolicyMissingMessage)
+	require.NotEqual(suite.T(), -1, warn, "expected the missing-policy warning, got events: %v", events)
+	assert.True(suite.T(), strings.HasPrefix(events[warn], corev1.EventTypeWarning), "event must be a Warning: %s", events[warn])
+	assert.Contains(suite.T(), events[warn], csmv1.EventAuthzBoundaryPolicyMissing, "event must use the dedicated reason: %s", events[warn])
+
+	failed := indexOfEvent(events, "Failed Prechecks")
+	require.NotEqual(suite.T(), -1, failed, "the CR was expected to fail its prechecks, got events: %v", events)
+	assert.Less(suite.T(), warn, failed, "the warning must be raised before the prechecks outcome")
+}
+
+func (suite *CSMControllerTestSuite) TestReconcileNoAuthzBoundaryWarningWhenPolicyPresent() {
+	suite.makeFakeResiliencyCSM(csmName, suite.namespace, false, append(getResiliencyModule(), getResiliencyModule()...), "unsupported-driver")
+
+	present := kfake.NewSimpleClientset(authzPolicy(operatorutils.AuthzBoundaryPolicyName), authzBinding(operatorutils.AuthzBoundaryPolicyName))
+	events := suite.reconcileEvents(present)
+
+	assertNoAuthzBoundaryWarnings(suite.T(), events)
+	assert.NotEqual(suite.T(), -1, indexOfEvent(events, "Failed Prechecks"), "control: the CR must still reach its prechecks: %v", events)
+}
+
+func authzPolicy(name string) *admissionv1.ValidatingAdmissionPolicy {
+	return &admissionv1.ValidatingAdmissionPolicy{ObjectMeta: metav1.ObjectMeta{Name: name}}
+}
+
+// authzBinding is a binding that denies, for the named policy.
+func authzBinding(policyName string) *admissionv1.ValidatingAdmissionPolicyBinding {
+	return &admissionv1.ValidatingAdmissionPolicyBinding{
+		ObjectMeta: metav1.ObjectMeta{Name: policyName + "-binding"},
+		Spec: admissionv1.ValidatingAdmissionPolicyBindingSpec{
+			PolicyName:        policyName,
+			ValidationActions: []admissionv1.ValidationAction{admissionv1.Deny},
+		},
+	}
+}
+
+// assertNoAuthzBoundaryWarnings fails if any of the policy warnings was raised.
+func assertNoAuthzBoundaryWarnings(t assert.TestingT, events []string) {
+	for _, m := range []string{
+		operatorutils.AuthzBoundaryPolicyMissingMessage, operatorutils.AuthzBoundaryPolicyNotEnforcedMessage,
+		operatorutils.AuthzBoundaryOCPPolicyMissingMessage, operatorutils.AuthzBoundaryOCPPolicyNotEnforcedMessage,
+	} {
+		assert.Equal(t, -1, indexOfEvent(events, m), "unexpected warning %q in %v", m[:60], events)
+	}
+}
+
+// On OpenShift with only the base policy installed, the missing OpenShift overlay (privileged-SCC
+// check) is surfaced as a Warning Event with its own reason.
+func (suite *CSMControllerTestSuite) TestReconcileWarnsWhenAuthzBoundaryOCPPolicyMissingOnOpenShift() {
+	suite.makeFakeResiliencyCSM(csmName, suite.namespace, false, append(getResiliencyModule(), getResiliencyModule()...), "unsupported-driver")
+
+	events := suite.reconcileEventsOn(kfake.NewSimpleClientset(authzPolicy(operatorutils.AuthzBoundaryPolicyName), authzBinding(operatorutils.AuthzBoundaryPolicyName)), true)
+
+	warn := indexOfEvent(events, operatorutils.AuthzBoundaryOCPPolicyMissingMessage)
+	require.NotEqual(suite.T(), -1, warn, "expected the missing OpenShift policy warning, got events: %v", events)
+	assert.True(suite.T(), strings.HasPrefix(events[warn], corev1.EventTypeWarning), "event must be a Warning: %s", events[warn])
+	assert.Contains(suite.T(), events[warn], csmv1.EventAuthzBoundaryOCPPolicyMissing)
+	assert.Equal(suite.T(), -1, indexOfEvent(events, operatorutils.AuthzBoundaryPolicyMissingMessage), "base policy is present: %v", events)
+	assert.Less(suite.T(), warn, indexOfEvent(events, "Failed Prechecks"), "the warning must be raised before the prechecks outcome")
+}
+
+// With both policies installed on OpenShift no warning is raised.
+func (suite *CSMControllerTestSuite) TestReconcileNoAuthzBoundaryWarningWhenBothPoliciesPresentOnOpenShift() {
+	suite.makeFakeResiliencyCSM(csmName, suite.namespace, false, append(getResiliencyModule(), getResiliencyModule()...), "unsupported-driver")
+
+	both := kfake.NewSimpleClientset(
+		authzPolicy(operatorutils.AuthzBoundaryPolicyName), authzBinding(operatorutils.AuthzBoundaryPolicyName),
+		authzPolicy(operatorutils.AuthzBoundaryOCPPolicyName), authzBinding(operatorutils.AuthzBoundaryOCPPolicyName))
+	events := suite.reconcileEventsOn(both, true)
+
+	assertNoAuthzBoundaryWarnings(suite.T(), events)
+}
+
+// A policy with no binding that denies enforces nothing, so it must be reported rather than
+// treated as present.
+func (suite *CSMControllerTestSuite) TestReconcileWarnsWhenAuthzBoundaryPolicyNotEnforced() {
+	suite.makeFakeResiliencyCSM(csmName, suite.namespace, false, append(getResiliencyModule(), getResiliencyModule()...), "unsupported-driver")
+
+	events := suite.reconcileEvents(kfake.NewSimpleClientset(authzPolicy(operatorutils.AuthzBoundaryPolicyName)))
+
+	warn := indexOfEvent(events, operatorutils.AuthzBoundaryPolicyNotEnforcedMessage)
+	require.NotEqual(suite.T(), -1, warn, "expected the not-enforced warning, got events: %v", events)
+	assert.True(suite.T(), strings.HasPrefix(events[warn], corev1.EventTypeWarning), "event must be a Warning: %s", events[warn])
+	assert.Contains(suite.T(), events[warn], csmv1.EventAuthzBoundaryPolicyNotEnforced)
+	assert.Equal(suite.T(), -1, indexOfEvent(events, operatorutils.AuthzBoundaryPolicyMissingMessage), "the policy exists: %v", events)
+	assert.Less(suite.T(), warn, indexOfEvent(events, "Failed Prechecks"), "the warning must be raised before the prechecks outcome")
+}
+
+// An Audit-only or Warn-only binding does not enforce either.
+func (suite *CSMControllerTestSuite) TestReconcileWarnsWhenAuthzBoundaryBindingDoesNotDeny() {
+	suite.makeFakeResiliencyCSM(csmName, suite.namespace, false, append(getResiliencyModule(), getResiliencyModule()...), "unsupported-driver")
+
+	audit := authzBinding(operatorutils.AuthzBoundaryPolicyName)
+	audit.Spec.ValidationActions = []admissionv1.ValidationAction{admissionv1.Audit, admissionv1.Warn}
+	events := suite.reconcileEvents(kfake.NewSimpleClientset(authzPolicy(operatorutils.AuthzBoundaryPolicyName), audit))
+
+	assert.NotEqual(suite.T(), -1, indexOfEvent(events, operatorutils.AuthzBoundaryPolicyNotEnforcedMessage), "expected the not-enforced warning: %v", events)
+}
+
+// On OpenShift the base binding must not stand in for the overlay policy's binding.
+func (suite *CSMControllerTestSuite) TestReconcileWarnsWhenOCPPolicyNotEnforcedOnOpenShift() {
+	suite.makeFakeResiliencyCSM(csmName, suite.namespace, false, append(getResiliencyModule(), getResiliencyModule()...), "unsupported-driver")
+
+	cs := kfake.NewSimpleClientset(
+		authzPolicy(operatorutils.AuthzBoundaryPolicyName), authzBinding(operatorutils.AuthzBoundaryPolicyName),
+		authzPolicy(operatorutils.AuthzBoundaryOCPPolicyName))
+	events := suite.reconcileEventsOn(cs, true)
+
+	warn := indexOfEvent(events, operatorutils.AuthzBoundaryOCPPolicyNotEnforcedMessage)
+	require.NotEqual(suite.T(), -1, warn, "expected the OpenShift not-enforced warning: %v", events)
+	assert.Contains(suite.T(), events[warn], csmv1.EventAuthzBoundaryOCPPolicyNotEnforced)
+	assert.Equal(suite.T(), -1, indexOfEvent(events, operatorutils.AuthzBoundaryPolicyNotEnforcedMessage), "the base policy is enforced: %v", events)
+}
+
+// The OpenShift policy must not be required on vanilla Kubernetes.
+func (suite *CSMControllerTestSuite) TestReconcileNoOCPPolicyWarningOffOpenShift() {
+	suite.makeFakeResiliencyCSM(csmName, suite.namespace, false, append(getResiliencyModule(), getResiliencyModule()...), "unsupported-driver")
+
+	events := suite.reconcileEventsOn(kfake.NewSimpleClientset(authzPolicy(operatorutils.AuthzBoundaryPolicyName), authzBinding(operatorutils.AuthzBoundaryPolicyName)), false)
+
+	assertNoAuthzBoundaryWarnings(suite.T(), events)
+}
+
+// When neither policy is installed on OpenShift only the base warning is raised: it already
+// directs the admin to the OpenShift file, which installs both.
+func (suite *CSMControllerTestSuite) TestReconcileOnlyBaseWarningWhenNoPolicyOnOpenShift() {
+	suite.makeFakeResiliencyCSM(csmName, suite.namespace, false, append(getResiliencyModule(), getResiliencyModule()...), "unsupported-driver")
+
+	events := suite.reconcileEventsOn(kfake.NewSimpleClientset(), true)
+
+	assert.NotEqual(suite.T(), -1, indexOfEvent(events, operatorutils.AuthzBoundaryPolicyMissingMessage), "expected base warning: %v", events)
+	assert.Equal(suite.T(), -1, indexOfEvent(events, operatorutils.AuthzBoundaryOCPPolicyMissingMessage), "unexpected OCP warning: %v", events)
+}
+
+// When presence cannot be determined (here the suite's client-go stub panics, which
+// CheckAuthzBoundaryPolicy degrades to Unknown) no alarm is raised and Reconcile carries on.
+func (suite *CSMControllerTestSuite) TestReconcileNoAuthzBoundaryWarningWhenPolicyUnknown() {
+	suite.makeFakeResiliencyCSM(csmName, suite.namespace, false, append(getResiliencyModule(), getResiliencyModule()...), "unsupported-driver")
+
+	events := suite.reconcileEvents(nil)
+
+	assertNoAuthzBoundaryWarnings(suite.T(), events)
+	assert.NotEqual(suite.T(), -1, indexOfEvent(events, "Failed Prechecks"), "control: the CR must still reach its prechecks: %v", events)
 }
 
 // TestPreChecksImageOverridesError covers failure of ValidateImageOverrides
@@ -3932,6 +4245,75 @@ func (suite *CSMControllerTestSuite) TestPreChecksVersionImagesSuccess() {
 	assert.NoError(suite.T(), err)
 }
 
+func (suite *CSMControllerTestSuite) makeUpgradeBypassCSM(customRegistry string) csmv1.ContainerStorageModule {
+	csm := shared.MakeCSM(csmName, suite.namespace, configVersion)
+	csm.Spec.Driver.CSIDriverType = csmv1.PowerScale
+	csm.Spec.Version = "v1.18.0"
+	csm.Spec.CustomRegistry = customRegistry
+	csm.Annotations = map[string]string{configVersionKey: "v1.0.0"}
+	csm.Spec.Modules = []csmv1.Module{{Name: csmv1.AuthorizationServer, Enabled: false, ConfigVersion: "v2.0.0"}}
+	csm.ObjectMeta.Finalizers = []string{CSMFinalizerName}
+
+	sec := shared.MakeSecret(csmName+"-creds", suite.namespace, configVersion)
+	require.NoError(suite.T(), suite.fakeClient.Create(ctx, sec))
+	require.NoError(suite.T(), suite.fakeClient.Create(ctx, &csm))
+	return csm
+}
+
+// TestPreChecksAllowlistNotSkippedByUpgradeCheck ensures the image/registry allowlist is
+// enforced even when checkUpgrade reports an invalid upgrade (v1 -> v2 authorization switch
+// triggered by an attacker-controlled annotation and a disabled authorization-proxy-server module).
+func (suite *CSMControllerTestSuite) TestPreChecksAllowlistNotSkippedByUpgradeCheck() {
+	csm := suite.makeUpgradeBypassCSM("attacker.example.com")
+
+	reconciler := suite.createReconciler()
+	err := reconciler.PreChecks(ctx, &csm, operatorConfig)
+	require.Error(suite.T(), err)
+	assert.Contains(suite.T(), err.Error(), "failed image allowlist validation")
+}
+
+// TestPreChecksInvalidUpgradeReturnsError ensures an invalid upgrade is reported as an error
+// so that Reconcile does not proceed to SyncCSM.
+func (suite *CSMControllerTestSuite) TestPreChecksInvalidUpgradeReturnsError() {
+	csm := suite.makeUpgradeBypassCSM("")
+	csm.Spec.Driver.CSIDriverType = ""
+
+	reconciler := suite.createReconciler()
+	err := reconciler.PreChecks(ctx, &csm, operatorConfig)
+	require.Error(suite.T(), err)
+	assert.Contains(suite.T(), err.Error(), "migration outside the operator")
+}
+
+// TestCheckUpgradeIgnoresDisabledAuthorizationServerForDriver ensures a disabled
+// authorization-proxy-server module on a driver CR does not select the authorization upgrade branch.
+func (suite *CSMControllerTestSuite) TestCheckUpgradeIgnoresDisabledAuthorizationServerForDriver() {
+	csm := shared.MakeCSM(csmName, suite.namespace, configVersion)
+	csm.Spec.Driver.CSIDriverType = csmv1.PowerScale
+	csm.Spec.Version = "v1.18.0"
+	csm.Annotations = map[string]string{configVersionKey: "v1.0.0"}
+	csm.Spec.Modules = []csmv1.Module{{Name: csmv1.AuthorizationServer, Enabled: false}}
+
+	reconciler := suite.createReconciler()
+	valid, err := reconciler.checkUpgrade(ctx, &csm, operatorConfig)
+	assert.Error(suite.T(), err)
+	assert.False(suite.T(), valid)
+}
+
+// TestPreChecksAuthorizationServerImageNotAllowed ensures an authorization proxy server
+// CR with an image outside the allowlist is rejected by PreChecks before any workload
+// is deployed with the authorization service accounts' cluster-wide RBAC.
+func (suite *CSMControllerTestSuite) TestPreChecksAuthorizationServerImageNotAllowed() {
+	csm := shared.MakeModuleCSM(csmName, suite.namespace, shared.AuthServerConfigVersion)
+	csm.Spec.Modules = getAuthProxyServer()
+	csm.Spec.Modules[0].Components[0].RoleService = "attacker.example.com/evil:1"
+
+	reconciler := suite.createReconciler()
+	err := reconciler.PreChecks(ctx, &csm, operatorConfig)
+	require.Error(suite.T(), err)
+	assert.Contains(suite.T(), err.Error(), "failed image allowlist validation")
+	assert.Contains(suite.T(), err.Error(), "roleService")
+}
+
 // TestPreChecksOwnerRefNotFound covers line 1627-1629
 func (suite *CSMControllerTestSuite) TestPreChecksOwnerRefNotFound() {
 	csm := shared.MakeCSM(csmName, suite.namespace, configVersion)
@@ -4043,18 +4425,18 @@ func (suite *CSMControllerTestSuite) TestReconcileAuthorizationMinVersionCheckEr
 	// Set an invalid ConfigVersion to trigger MinVersionCheck error
 	csm.Spec.Modules[0].ConfigVersion = "invalid-version"
 
-	// Disable cert-manager and proxy-server so we reach the nginx check
+	// Disable cert-manager and proxy-server so we reach the version check
 	for i, c := range csm.Spec.Modules[0].Components {
 		if c.Name == modules.AuthCertManagerComponent || c.Name == modules.AuthProxyServerComponent {
 			csm.Spec.Modules[0].Components[i].Enabled = &[]bool{false}[0]
 		}
 	}
 
-	// With invalid version, MinVersionCheck logs error, isV25OrLater stays false,
-	// and then the else if nginxComponentEnabled branch is taken which reads the invalid-version YAML
+	// With invalid version, MinVersionCheck logs the error and isV25OrLater stays
+	// false, so the Gateway API controller path is skipped. reconcileAuthorization
+	// still completes without error since the version-check failure is non-fatal.
 	err := reconciler.reconcileAuthorization(ctx, false, operatorConfig, csm, suite.fakeClient, operatorutils.VersionSpec{})
-	assert.NotNil(suite.T(), err)
-	assert.Contains(suite.T(), err.Error(), "nginx ingress controller")
+	assert.Nil(suite.T(), err)
 }
 
 // TestOldStandAloneModuleCleanupReplicationDisabled covers lines 717-727
@@ -5004,7 +5386,7 @@ func (suite *CSMControllerTestSuite) TestSyncCSMResiliencyInjectionErrors() {
 		{
 			Name:          csmv1.Resiliency,
 			Enabled:       true,
-			ConfigVersion: "v1.15.0",
+			ConfigVersion: "v1.18.0",
 			Components: []csmv1.ContainerTemplate{
 				{
 					Name:    "podmon",
@@ -5024,7 +5406,7 @@ func (suite *CSMControllerTestSuite) TestSyncCSMResiliencyInjectionErrors() {
 	assert.Nil(suite.T(), err)
 
 	// Sub-test 1: Remove controller-clusterroles.yaml to trigger line 925-927
-	err = os.Remove(filepath.Join(tmpDir, "moduleconfig/resiliency/v1.15.0/controller-clusterroles.yaml"))
+	err = os.Remove(filepath.Join(tmpDir, "moduleconfig/resiliency/v1.18.0/controller-clusterroles.yaml"))
 	assert.Nil(suite.T(), err)
 
 	csm := shared.MakeCSM(csmName, suite.namespace, configVersion)
@@ -5038,10 +5420,10 @@ func (suite *CSMControllerTestSuite) TestSyncCSMResiliencyInjectionErrors() {
 
 	// Sub-test 2: Restore controller-clusterroles but remove node container file → daemonset injection error (941-943)
 	// #nosec G204 -- Test code with controlled paths
-	err = exec.Command("cp", "-r", "../operatorconfig/moduleconfig/resiliency/v1.15.0/controller-clusterroles.yaml",
-		filepath.Join(tmpDir, "moduleconfig/resiliency/v1.15.0/controller-clusterroles.yaml")).Run()
+	err = exec.Command("cp", "-r", "../operatorconfig/moduleconfig/resiliency/v1.18.0/controller-clusterroles.yaml",
+		filepath.Join(tmpDir, "moduleconfig/resiliency/v1.18.0/controller-clusterroles.yaml")).Run()
 	assert.Nil(suite.T(), err)
-	err = os.Remove(filepath.Join(tmpDir, "moduleconfig/resiliency/v1.15.0/container-powerscale-node.yaml"))
+	err = os.Remove(filepath.Join(tmpDir, "moduleconfig/resiliency/v1.18.0/container-powerscale-node.yaml"))
 	assert.Nil(suite.T(), err)
 
 	r.Client.(*crclient.Client).Clear()
@@ -5052,10 +5434,10 @@ func (suite *CSMControllerTestSuite) TestSyncCSMResiliencyInjectionErrors() {
 
 	// Sub-test 3: Restore node container but remove node-clusterroles.yaml → line 948-950
 	// #nosec G204 -- Test code with controlled paths
-	err = exec.Command("cp", "../operatorconfig/moduleconfig/resiliency/v1.15.0/container-powerscale-node.yaml",
-		filepath.Join(tmpDir, "moduleconfig/resiliency/v1.15.0/container-powerscale-node.yaml")).Run()
+	err = exec.Command("cp", "../operatorconfig/moduleconfig/resiliency/v1.18.0/container-powerscale-node.yaml",
+		filepath.Join(tmpDir, "moduleconfig/resiliency/v1.18.0/container-powerscale-node.yaml")).Run()
 	assert.Nil(suite.T(), err)
-	err = os.Remove(filepath.Join(tmpDir, "moduleconfig/resiliency/v1.15.0/node-clusterroles.yaml"))
+	err = os.Remove(filepath.Join(tmpDir, "moduleconfig/resiliency/v1.18.0/node-clusterroles.yaml"))
 	assert.Nil(suite.T(), err)
 
 	r.Client.(*crclient.Client).Clear()
@@ -5066,10 +5448,10 @@ func (suite *CSMControllerTestSuite) TestSyncCSMResiliencyInjectionErrors() {
 
 	// Sub-test 4: Restore node-clusterroles but remove node-roles.yaml → line 956-958
 	// #nosec G204 -- Test code with controlled paths
-	err = exec.Command("cp", "../operatorconfig/moduleconfig/resiliency/v1.15.0/node-clusterroles.yaml",
-		filepath.Join(tmpDir, "moduleconfig/resiliency/v1.15.0/node-clusterroles.yaml")).Run()
+	err = exec.Command("cp", "../operatorconfig/moduleconfig/resiliency/v1.18.0/node-clusterroles.yaml",
+		filepath.Join(tmpDir, "moduleconfig/resiliency/v1.18.0/node-clusterroles.yaml")).Run()
 	assert.Nil(suite.T(), err)
-	err = os.Remove(filepath.Join(tmpDir, "moduleconfig/resiliency/v1.15.0/node-roles.yaml"))
+	err = os.Remove(filepath.Join(tmpDir, "moduleconfig/resiliency/v1.18.0/node-roles.yaml"))
 	assert.Nil(suite.T(), err)
 
 	r.Client.(*crclient.Client).Clear()
@@ -5214,57 +5596,6 @@ func (suite *CSMControllerTestSuite) TestReconcileAuthorizationGatewayController
 	assert.Contains(suite.T(), err.Error(), "gateway")
 }
 
-// TestReconcileAuthorizationNginxCleanupWarning covers lines 1233-1235
-// Make NginxIngressControllerCleanup return an error so the warning log is executed
-func (suite *CSMControllerTestSuite) TestReconcileAuthorizationNginxCleanupWarning() {
-	csm := shared.MakeCSM(csmName, suite.namespace, shared.AuthServerConfigVersion)
-	csm.Spec.Modules = getAuthProxyServer()
-	reconciler := suite.createReconciler()
-
-	// Set to v2.5.0 for Gateway API path
-	for i := range csm.Spec.Modules {
-		if csm.Spec.Modules[i].Name == csmv1.AuthorizationServer {
-			csm.Spec.Modules[i].ConfigVersion = "v2.5.0"
-		}
-	}
-
-	// Disable cert-manager and proxy-server
-	for i, c := range csm.Spec.Modules[0].Components {
-		if c.Name == modules.AuthCertManagerComponent || c.Name == modules.AuthProxyServerComponent {
-			csm.Spec.Modules[0].Components[i].Enabled = &[]bool{false}[0]
-		}
-	}
-
-	// Create a nginx ServiceAccount object in the fake client to trigger the cleanup delete path
-	// Then use apiFailFunc to fail the delete of that object
-	// The nginx yaml uses <NAMESPACE>-ingress-nginx format
-	nginxSA := &corev1.ServiceAccount{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      suite.namespace + "-ingress-nginx",
-			Namespace: suite.namespace,
-		},
-	}
-	_ = suite.fakeClient.Create(ctx, nginxSA)
-
-	// Use apiFailFunc to fail Delete on ServiceAccount objects with "ingress-nginx" in their name
-	apiFailFunc = func(method string, obj runtime.Object) error {
-		if sa, ok := obj.(*corev1.ServiceAccount); ok && method == "Delete" {
-			if strings.Contains(sa.Name, "ingress-nginx") {
-				return fmt.Errorf("simulated delete error for nginx SA")
-			}
-		}
-		return nil
-	}
-	defer func() { apiFailFunc = nil }()
-
-	// NginxIngressControllerCleanup should fail, but only log a warning (not return error from reconcileAuthorization)
-	// The function will continue to GatewayController
-	err := reconciler.reconcileAuthorization(ctx, false, operatorConfig, csm, suite.fakeClient, operatorutils.VersionSpec{})
-	// The cleanup failure is just a warning, so this might still succeed or fail later
-	// Either way, we've covered line 1233-1235
-	_ = err
-}
-
 // TestGetDriverConfigControllerYamlMissing covers lines 1333-1335
 // Uses a temp config dir where controller.yaml is missing
 func (suite *CSMControllerTestSuite) TestGetDriverConfigControllerYamlMissing() {
@@ -5276,7 +5607,7 @@ func (suite *CSMControllerTestSuite) TestGetDriverConfigControllerYamlMissing() 
 	assert.Nil(suite.T(), err)
 
 	// Remove controller.yaml for powerscale
-	err = os.Remove(filepath.Join(tmpDir, "driverconfig/powerscale/v2.18.0/controller.yaml"))
+	err = os.Remove(filepath.Join(tmpDir, "driverconfig/powerscale/v2.19.0/controller.yaml"))
 	assert.Nil(suite.T(), err)
 
 	csm := shared.MakeCSM(csmName, suite.namespace, configVersion)
@@ -5298,7 +5629,7 @@ func (suite *CSMControllerTestSuite) TestGetDriverConfigNodeYamlMissing() {
 	assert.Nil(suite.T(), err)
 
 	// Remove node.yaml for powerscale
-	err = os.Remove(filepath.Join(tmpDir, "driverconfig/powerscale/v2.18.0/node.yaml"))
+	err = os.Remove(filepath.Join(tmpDir, "driverconfig/powerscale/v2.19.0/node.yaml"))
 	assert.Nil(suite.T(), err)
 
 	csm := shared.MakeCSM(csmName, suite.namespace, configVersion)
@@ -6248,7 +6579,7 @@ func (suite *CSMControllerTestSuite) TestSyncCSMConfigMapMissingNoError() {
 	}
 
 	csm := shared.MakeCSM(csmName, "test-namespace", configVersion)
-	csm.Spec.Version = "v1.16.0"
+	csm.Spec.Version = shared.CSMVersion
 	csm.Spec.Driver.CSIDriverType = "isilon"
 	csm.Spec.Driver.Common.Image = "quay.io/dell/container-storage-modules/isilon:v2.14.0"
 
@@ -6308,7 +6639,7 @@ func (suite *CSMControllerTestSuite) TestSyncCSMConfigMapPresentNoMatchError() {
 	}
 
 	csm := shared.MakeCSM(csmName, "test-namespace", configVersion)
-	csm.Spec.Version = "v1.16.0"
+	csm.Spec.Version = shared.CSMVersion
 	csm.Spec.Driver.CSIDriverType = csmv1.PowerScale
 	csm.Spec.Driver.Common.Image = "quay.io/dell/container-storage-modules/isilon:v2.15.0"
 	require.NoError(suite.T(), fakeClient.Create(ctx, &csm))
@@ -7038,6 +7369,109 @@ func (suite *CSMControllerTestSuite) TestAttemptRollback_N2ExactBoundary() {
 	assert.Nil(suite.T(), err)
 }
 
+// TestAttemptRollback_ResetsState verifies rollback resets PreviouslyAppliedConfiguration,
+// status, grace tracking and records the written resourceVersion.
+func (suite *CSMControllerTestSuite) TestAttemptRollback_ResetsState() {
+	csm := shared.MakeCSM(csmName, suite.namespace, configVersion)
+	csm.Spec.Driver.CSIDriverType = csmv1.PowerStore
+	csm.ObjectMeta.Finalizers = []string{CSMFinalizerName}
+	csm.ResourceVersion = "51560"
+
+	oldSpec := csm.Spec
+	oldSpec.Driver.ConfigVersion = shared.UpgradeConfigVersion
+	snapshotBytes, _ := json.Marshal(oldSpec)
+
+	annotations := csm.GetAnnotations()
+	if annotations == nil {
+		annotations = make(map[string]string)
+	}
+	annotations[preUpgradeSnapshotKey] = string(snapshotBytes)
+	annotations[configVersionKey] = configVersion
+	annotations[previouslyAppliedCustomResource] = `{"stale":"failed-upgrade"}`
+	csm.SetAnnotations(annotations)
+	csm.Status.State = constants.Failed
+
+	assert.Nil(suite.T(), suite.fakeClient.Create(ctx, &csm))
+	crKey := csm.Namespace + "/" + csm.Name
+	defer rollbackWrites.Delete(crKey)
+	defer lastReconciledState.Delete(crKey)
+
+	reconciler := suite.createReconciler()
+	assert.Nil(suite.T(), reconciler.attemptRollback(ctx, &csm, operatorConfig))
+
+	got := &csmv1.ContainerStorageModule{}
+	assert.Nil(suite.T(), suite.fakeClient.Get(ctx, types.NamespacedName{Name: csmName, Namespace: suite.namespace}, got))
+	assert.Equal(suite.T(), shared.UpgradeConfigVersion, got.Spec.Driver.ConfigVersion)
+	assert.Equal(suite.T(), constants.Pending, got.Status.State)
+
+	applied := &csmv1.ContainerStorageModule{}
+	assert.Nil(suite.T(), json.Unmarshal([]byte(got.Annotations[previouslyAppliedCustomResource]), applied))
+	assert.Equal(suite.T(), shared.UpgradeConfigVersion, applied.Spec.Driver.ConfigVersion)
+
+	v, ok := lastReconciledState.Load(crKey)
+	assert.True(suite.T(), ok)
+	assert.Equal(suite.T(), constants.Pending, v)
+
+	rw, ok := rollbackWrites.Load(crKey)
+	assert.True(suite.T(), ok, "rollback write should be recorded")
+	assert.Equal(suite.T(), uint64(51560), rw.(rollbackWrite).resourceVersion)
+}
+
+// TestIsStaleAfterRollback verifies a cached CR older than the rollback write is detected.
+func (suite *CSMControllerTestSuite) TestIsStaleAfterRollback() {
+	const key = "ns/stale-test"
+	defer rollbackWrites.Delete(key)
+
+	cr := &csmv1.ContainerStorageModule{}
+	cr.ResourceVersion = "51558"
+	assert.False(suite.T(), isStaleAfterRollback(key, cr), "no rollback recorded")
+
+	recordRollbackWrite(key, "51560")
+	assert.True(suite.T(), isStaleAfterRollback(key, cr), "older cached copy is stale")
+	assert.True(suite.T(), isStaleAfterRollback(key, cr), "stays stale until the cache catches up")
+
+	cr.ResourceVersion = "51560"
+	assert.False(suite.T(), isStaleAfterRollback(key, cr), "caught up")
+	cr.ResourceVersion = "51558"
+	assert.False(suite.T(), isStaleAfterRollback(key, cr), "record is cleared once caught up")
+
+	recordRollbackWrite(key, "not-a-number")
+	assert.False(suite.T(), isStaleAfterRollback(key, cr), "non-numeric resourceVersions are ignored")
+
+	rollbackWrites.Store(key, rollbackWrite{resourceVersion: 51560, at: time.Now().Add(-2 * staleReadMaxAge)})
+	assert.False(suite.T(), isStaleAfterRollback(key, cr), "expired records are ignored")
+}
+
+// TestReconcile_SkipsStaleReadAfterRollback verifies Reconcile requeues instead of
+// processing a CR read from a cache that predates the rollback.
+func (suite *CSMControllerTestSuite) TestReconcile_SkipsStaleReadAfterRollback() {
+	csm := shared.MakeCSM(csmName, suite.namespace, configVersion)
+	csm.Spec.Driver.CSIDriverType = csmv1.PowerStore
+	csm.ObjectMeta.Finalizers = []string{CSMFinalizerName}
+	csm.ResourceVersion = "100"
+	assert.Nil(suite.T(), suite.fakeClient.Create(ctx, &csm))
+
+	crKey := csm.Namespace + "/" + csm.Name
+	defer rollbackWrites.Delete(crKey)
+	recordRollbackWrite(crKey, "101")
+
+	reconciler := suite.createReconciler()
+	res, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Name: csmName, Namespace: suite.namespace}})
+	assert.Nil(suite.T(), err)
+	assert.Equal(suite.T(), staleReadRequeueDelay, res.RequeueAfter)
+}
+
+// TestIsDowngrade verifies version decrease detection used to skip snapshots.
+func (suite *CSMControllerTestSuite) TestIsDowngrade() {
+	assert.True(suite.T(), isDowngrade("v2.19.0", "v2.18.2"))
+	assert.True(suite.T(), isDowngrade("v2.18.2", "v2.18.1"))
+	assert.True(suite.T(), isDowngrade("v3.0.0", "v2.19.0"))
+	assert.False(suite.T(), isDowngrade("v2.18.2", "v2.19.0"))
+	assert.False(suite.T(), isDowngrade("v2.18.2", "v2.18.2"))
+	assert.False(suite.T(), isDowngrade("bogus", "v2.18.2"))
+	assert.False(suite.T(), isDowngrade("v2.18.2", "bogus"))
+}
+
 // TestAttemptRollback_EmptySnapshotVersion verifies rollback blocked when snapshot has empty version (U-010)
 func (suite *CSMControllerTestSuite) TestAttemptRollback_EmptySnapshotVersion() {
 	csm := shared.MakeCSM(csmName, suite.namespace, configVersion)
@@ -7167,6 +7601,19 @@ func (suite *CSMControllerTestSuite) TestValidateRollbackPath_AuthorizationUsesM
 	// v2.5.0 → v2.6.0 is within the supported range (minUpgradePath: v2.4.0)
 	err := validateRollbackPath(ctx, &csm, shared.AuthServerConfigVersion, "v2.5.0", operatorConfig)
 	assert.Nil(suite.T(), err, "rollback from v2.6.0 to v2.5.0 should be valid for authorization")
+}
+
+// TestValidateRollbackPath_DriverCRIgnoresAuthorizationServerModule verifies that an
+// authorization-proxy-server module on a driver CR does not select the authorization
+// rollback path; the driver's own upgrade path is used instead.
+func (suite *CSMControllerTestSuite) TestValidateRollbackPath_DriverCRIgnoresAuthorizationServerModule() {
+	csm := shared.MakeCSM(csmName, suite.namespace, configVersion)
+	csm.Spec.Driver.CSIDriverType = csmv1.PowerScale
+	csm.Spec.Modules = getAuthProxyServer()
+
+	// Valid for authorization (see AuthorizationUsesModuleConfig) but not for a PowerScale driver.
+	err := validateRollbackPath(ctx, &csm, shared.AuthServerConfigVersion, "v2.5.0", operatorConfig)
+	assert.Error(suite.T(), err)
 }
 
 // ─── Platform Warning Tests ─────────────────────────────────────────────────
@@ -7484,6 +7931,7 @@ func (suite *CSMControllerTestSuite) TestReconcile_UpgradeSnapshot_RollbackOnSyn
 
 	storedCSM.Annotations[configVersionKey] = configVersion
 	storedCSM.Annotations[preUpgradeSnapshotKey] = string(snapshotBytes)
+	storedCSM.Annotations[upgradeRollbackEligibleKey] = "true"
 	storedCSM.Status.State = constants.Failed
 	err = suite.fakeClient.Update(ctx, storedCSM)
 	require.Nil(suite.T(), err)
@@ -7526,6 +7974,7 @@ func (suite *CSMControllerTestSuite) TestReconcile_UpgradeSnapshot_RollbackOnFai
 	snapshotBytes, _ := json.Marshal(snapshotSpec)
 
 	storedCSM.Annotations[preUpgradeSnapshotKey] = string(snapshotBytes)
+	storedCSM.Annotations[upgradeRollbackEligibleKey] = "true"
 	storedCSM.Status.State = constants.Failed
 	err = suite.fakeClient.Update(ctx, storedCSM)
 	require.Nil(suite.T(), err)
@@ -8001,6 +8450,7 @@ func (suite *CSMControllerTestSuite) TestReconcileSyncErrWithFailedStateRollback
 	oldSpec.Driver.ConfigVersion = upgradeConfigVersion
 	snapshotBytes, _ := json.Marshal(oldSpec)
 	storedCSM.Annotations[preUpgradeSnapshotKey] = string(snapshotBytes)
+	storedCSM.Annotations[upgradeRollbackEligibleKey] = "true"
 
 	err = suite.fakeClient.Update(ctx, storedCSM)
 	require.Nil(suite.T(), err)
@@ -8256,6 +8706,7 @@ func (suite *CSMControllerTestSuite) TestReconcileSucceededClearsSnapshot() {
 
 	snapshotBytes, _ := json.Marshal(storedCSM.Spec)
 	storedCSM.Annotations[preUpgradeSnapshotKey] = string(snapshotBytes)
+	storedCSM.Annotations[upgradeRollbackEligibleKey] = "true"
 	err = suite.fakeClient.Update(ctx, storedCSM)
 	require.Nil(suite.T(), err)
 
@@ -8317,6 +8768,7 @@ func (suite *CSMControllerTestSuite) TestReconcileSucceededSnapshotClearError() 
 	require.Nil(suite.T(), err)
 	snapshotBytes, _ := json.Marshal(storedCSM.Spec)
 	storedCSM.Annotations[preUpgradeSnapshotKey] = string(snapshotBytes)
+	storedCSM.Annotations[upgradeRollbackEligibleKey] = "true"
 	err = suite.fakeClient.Update(ctx, storedCSM)
 	require.Nil(suite.T(), err)
 
@@ -8433,6 +8885,7 @@ func (suite *CSMControllerTestSuite) TestReconcileFailedRollbackSyncErr() {
 	storedCSM.Annotations[configVersionKey] = upgradeConfigVersion
 	snapshotBytes, _ := json.Marshal(storedCSM.Spec)
 	storedCSM.Annotations[preUpgradeSnapshotKey] = string(snapshotBytes)
+	storedCSM.Annotations[upgradeRollbackEligibleKey] = "true"
 	err = suite.fakeClient.Update(ctx, storedCSM)
 	require.Nil(suite.T(), err)
 
@@ -8559,6 +9012,7 @@ func (suite *CSMControllerTestSuite) TestReconcileFailedEventOnTransition() {
 	storedCSM.Annotations[configVersionKey] = upgradeConfigVersion
 	snapshotBytes, _ := json.Marshal(storedCSM.Spec)
 	storedCSM.Annotations[preUpgradeSnapshotKey] = string(snapshotBytes)
+	storedCSM.Annotations[upgradeRollbackEligibleKey] = "true"
 	err = suite.fakeClient.Update(ctx, storedCSM)
 	require.Nil(suite.T(), err)
 
@@ -8719,6 +9173,7 @@ func (suite *CSMControllerTestSuite) TestReconcileRollbackStartEvent() {
 	storedCSM.Annotations[configVersionKey] = upgradeConfigVersion
 	snapshotBytes, _ := json.Marshal(storedCSM.Spec)
 	storedCSM.Annotations[preUpgradeSnapshotKey] = string(snapshotBytes)
+	storedCSM.Annotations[upgradeRollbackEligibleKey] = "true"
 	err = suite.fakeClient.Update(ctx, storedCSM)
 	require.Nil(suite.T(), err)
 

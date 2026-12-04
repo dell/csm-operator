@@ -4,7 +4,7 @@ metadata:
   name: authorization
   namespace: authorization
 spec:
-  version: v1.18.3
+  version: v1.19.0
   modules:
     # Authorization: enable csm-authorization proxy server for RBAC
     - name: authorization-proxy-server

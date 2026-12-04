@@ -27,6 +27,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	csmv1 "github.com/dell/csm-operator/api/v1"
@@ -42,8 +43,10 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/wait"
 	acorev1 "k8s.io/client-go/applyconfigurations/core/v1"
 	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/util/retry"
 	"k8s.io/kubernetes/test/e2e/framework"
 	"k8s.io/kubernetes/test/e2e/framework/kubectl"
 	fpod "k8s.io/kubernetes/test/e2e/framework/pod"
@@ -58,6 +61,15 @@ const (
 	certManagerVersion = "v1.11.0"
 )
 
+var csmImagesBaselineFixturePath = "testfiles/common-templates/csm-images-baseline.yaml"
+
+// SetCSMImageBaselineFixturePath configures the runtime-generated baseline fixture path.
+func SetCSMImageBaselineFixturePath(path string) {
+	if strings.TrimSpace(path) != "" {
+		csmImagesBaselineFixturePath = path
+	}
+}
+
 var (
 	authString         = "karavi-authorization-proxy"
 	operatorNamespace  = "dell-csm-operator"
@@ -68,7 +80,7 @@ var (
 		"REPLACE_OIDC_CLIENTID": "POWERFLEX_OIDC_CLIENTID", "REPLACE_OIDC_CLIENT_SECRET": "POWERFLEX_OIDC_CLIENT_SECRET", "REPLACE_CIAM_CLIENTID": "POWERFLEX_CIAM_CLIENTID", "REPLACE_CIAM_CLIENT_SECRET": "POWERFLEX_CIAM_CLIENT_SECRET", "REPLACE_ISSUER": "POWERFLEX_ISSUER", "REPLACE_SCOPE": "POWERFLEX_SCOPE",
 	} //gosec:disable G101 -- this is a test automation tool
 	powerflexAuthSecretMap         = map[string]string{"REPLACE_USER": "POWERFLEX_USER", "REPLACE_PASS": "POWERFLEX_PASS", "REPLACE_SYSTEMID": "POWERFLEX_SYSTEMID", "REPLACE_ENDPOINT": "POWERFLEX_AUTH_ENDPOINT", "REPLACE_MDM": "POWERFLEX_MDM", "REPLACE_PROTOCOL": "POWERFLEX_PROTOCOL"}
-	powerscaleSecretMap            = map[string]string{"REPLACE_CLUSTERNAME": "POWERSCALE_CLUSTER", "REPLACE_USER": "POWERSCALE_USER", "REPLACE_PASS": "POWERSCALE_PASS", "REPLACE_ENDPOINT": "POWERSCALE_ENDPOINT", "REPLACE_PORT": "POWERSCALE_PORT", "REPLACE_MULTI_CLUSTERNAME": "POWERSCALE_MULTI_CLUSTER", "REPLACE_MULTI_USER": "POWERSCALE_MULTI_USER", "REPLACE_MULTI_PASS": "POWERSCALE_MULTI_PASS", "REPLACE_MULTI_ENDPOINT": "POWERSCALE_MULTI_ENDPOINT", "REPLACE_MULTI_PORT": "POWERSCALE_MULTI_PORT", "REPLACE_MULTI_AUTH_ENDPOINT": "POWERSCALE_MULTI_AUTH_ENDPOINT", "REPLACE_MULTI_AUTH_PORT": "POWERSCALE_MULTI_AUTH_PORT"} //gosec:disable G101 -- this is a test automation tool
+	powerscaleSecretMap            = map[string]string{"REPLACE_CLUSTERNAME": "POWERSCALE_CLUSTER", "REPLACE_USER": "POWERSCALE_USER", "REPLACE_PASS": "POWERSCALE_PASS", "REPLACE_ENDPOINT": "POWERSCALE_ENDPOINT", "REPLACE_PORT": "POWERSCALE_PORT", "REPLACE_ZONE_USER": "POWERSCALE_ZONE_USER", "REPLACE_ZONE_PASS": "POWERSCALE_ZONE_PASS", "REPLACE_ZONE_ENDPOINT": "POWERSCALE_ZONE_ENDPOINT", "REPLACE_MULTI_CLUSTERNAME": "POWERSCALE_MULTI_CLUSTER", "REPLACE_MULTI_USER": "POWERSCALE_MULTI_USER", "REPLACE_MULTI_PASS": "POWERSCALE_MULTI_PASS", "REPLACE_MULTI_ENDPOINT": "POWERSCALE_MULTI_ENDPOINT", "REPLACE_MULTI_PORT": "POWERSCALE_MULTI_PORT", "REPLACE_MULTI_AUTH_ENDPOINT": "POWERSCALE_MULTI_AUTH_ENDPOINT", "REPLACE_MULTI_AUTH_PORT": "POWERSCALE_MULTI_AUTH_PORT"} //gosec:disable G101 -- this is a test automation tool
 	powerscaleAuthSecretMap        = map[string]string{"REPLACE_CLUSTERNAME": "POWERSCALE_CLUSTER", "REPLACE_USER": "POWERSCALE_USER", "REPLACE_PASS": "POWERSCALE_PASS", "REPLACE_AUTH_ENDPOINT": "POWERSCALE_AUTH_ENDPOINT", "REPLACE_AUTH_PORT": "POWERSCALE_AUTH_PORT", "REPLACE_ENDPOINT": "POWERSCALE_ENDPOINT", "REPLACE_PORT": "POWERSCALE_PORT"}
 	powerscaleAuthSidecarMap       = map[string]string{"REPLACE_CLUSTERNAME": "POWERSCALE_CLUSTER", "REPLACE_ENDPOINT": "POWERSCALE_ENDPOINT", "REPLACE_AUTH_ENDPOINT": "POWERSCALE_AUTH_ENDPOINT", "REPLACE_AUTH_PORT": "POWERSCALE_AUTH_PORT", "REPLACE_PORT": "POWERSCALE_PORT"}
 	powerscaleEphemeralVolumeMap   = map[string]string{"REPLACE_CLUSTERNAME": "POWERSCALE_CLUSTER", "REPLACE_ENDPOINT": "POWERSCALE_ENDPOINT"}
@@ -480,9 +492,39 @@ proceed:
 		return err
 	}
 
-	// Update old CR with the spec of new CR
-	found.Spec = newCr.Spec
-	return step.ctrlClient.Update(context.TODO(), found)
+	// The operator only detects an upgrade, and saves the pre-upgrade snapshot, when the
+	// config version annotation of the installed version exists. Wait for it to be
+	// persisted when the CR is ready; otherwise the upgrade is silently not detected.
+	if found.Status.State == constants.Succeeded {
+		if err := step.waitForAnnotation(oldCr.Namespace, oldCr.Name, configVersionAnnotation, 60*time.Second); err != nil {
+			return fmt.Errorf("CR %s is ready but the operator has not recorded its installed version: %w", oldCr.Name, err)
+		}
+	}
+
+	// Update old CR with the spec of new CR, retrying on conflict with operator updates
+	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		latest := new(csmv1.ContainerStorageModule)
+		if err := step.ctrlClient.Get(context.TODO(), client.ObjectKey{
+			Namespace: oldCr.Namespace,
+			Name:      oldCr.Name,
+		}, latest); err != nil {
+			return err
+		}
+		latest.Spec = newCr.Spec
+		return step.ctrlClient.Update(context.TODO(), latest)
+	})
+}
+
+// waitForAnnotation polls until the annotation exists on the CR.
+func (step *Step) waitForAnnotation(namespace, name, annotation string, timeout time.Duration) error {
+	return wait.PollUntilContextTimeout(context.TODO(), 2*time.Second, timeout, true, func(ctx context.Context) (bool, error) {
+		cr := new(csmv1.ContainerStorageModule)
+		if err := step.ctrlClient.Get(ctx, client.ObjectKey{Namespace: namespace, Name: name}, cr); err != nil {
+			return false, nil
+		}
+		_, ok := cr.GetAnnotations()[annotation]
+		return ok, nil
+	})
 }
 
 func (step *Step) installThirdPartyModule(_ Resource, thirdPartyModule string) error {
@@ -632,6 +674,56 @@ func (step *Step) validateDeploymentContainerImage(res Resource, crNumStr string
 	return fmt.Errorf("container %s not found in deployment", container)
 }
 
+func resolveExpectedModuleImage(cr csmv1.ContainerStorageModule, module, component string) (string, error) {
+	if module != "resiliency" || component != "podmon" {
+		return "", fmt.Errorf("unsupported dynamic module image %s/%s", module, component)
+	}
+
+	info := version.GetInfo()
+	if info == nil {
+		return "", fmt.Errorf("version.Init has not been called")
+	}
+
+	driverType := driverTypeToMappingKey(string(cr.Spec.Driver.CSIDriverType))
+	driverConfigVersion := info.ConfigVersion(driverType, cr.Spec.Version)
+	if driverConfigVersion == "" {
+		return "", fmt.Errorf("no driver config version for %s at CSM version %s", driverType, cr.Spec.Version)
+	}
+	moduleVersion := info.ModuleVersion(driverType, driverConfigVersion, module)
+	if moduleVersion == "" {
+		return "", fmt.Errorf("no module config version for %s/%s at driver config version %s", driverType, module, driverConfigVersion)
+	}
+
+	originalImage := fmt.Sprintf("quay.io/dell/container-storage-modules/%s:%s", component, moduleVersion)
+	return operatorutils.ResolveImage(context.Background(), originalImage, cr), nil
+}
+
+func (step *Step) validateDeploymentResolvedModuleImage(res Resource, crNumStr, module, component string) error {
+	crNum, err := parseIndex(crNumStr)
+	if err != nil {
+		return err
+	}
+	cr := res.CustomResource[crNum-1].(csmv1.ContainerStorageModule)
+	expectedImage, err := resolveExpectedModuleImage(cr, module, component)
+	if err != nil {
+		return err
+	}
+	return step.validateDeploymentContainerImage(res, crNumStr, expectedImage, component)
+}
+
+func (step *Step) validateDaemonSetResolvedModuleImage(res Resource, crNumStr, module, component string) error {
+	crNum, err := parseIndex(crNumStr)
+	if err != nil {
+		return err
+	}
+	cr := res.CustomResource[crNum-1].(csmv1.ContainerStorageModule)
+	expectedImage, err := resolveExpectedModuleImage(cr, module, component)
+	if err != nil {
+		return err
+	}
+	return step.validateDaemonSetContainerImage(res, crNumStr, expectedImage, component)
+}
+
 func (step *Step) validateDeploymentContainerImageContains(res Resource, crNumStr string, expectedSubstring string, container string) error {
 	crNum, err := parseIndex(crNumStr)
 	if err != nil {
@@ -674,6 +766,70 @@ func (step *Step) validateDaemonSetContainerImage(res Resource, crNumStr string,
 		return nil
 	}
 	return fmt.Errorf("container %s not found in daemonset", container)
+}
+
+// validateDaemonSetNotCreated checks that the driver node DaemonSet for the CR was never created.
+func (step *Step) validateDaemonSetNotCreated(res Resource, crNumStr string) error {
+	crNum, err := parseIndex(crNumStr)
+	if err != nil {
+		return err
+	}
+	if crNum < 1 || crNum > len(res.CustomResource) {
+		return fmt.Errorf("CR index %d out of range (total CRs: %d)", crNum, len(res.CustomResource))
+	}
+	cr := res.CustomResource[crNum-1].(csmv1.ContainerStorageModule)
+	ds, err := getDriverDaemonset(cr, step.ctrlClient)
+	if err == nil {
+		return fmt.Errorf("daemonset %s/%s must not be created, but exists", ds.Namespace, ds.Name)
+	}
+	if !errors.IsNotFound(err) {
+		return fmt.Errorf("failed to check daemonset: %v", err)
+	}
+	return nil
+}
+
+// validateDeploymentNotCreated checks that the named Deployment was never created in the CR namespace.
+func (step *Step) validateDeploymentNotCreated(res Resource, name string, crNumStr string) error {
+	crNum, err := parseIndex(crNumStr)
+	if err != nil {
+		return err
+	}
+	if crNum < 1 || crNum > len(res.CustomResource) {
+		return fmt.Errorf("CR index %d out of range (total CRs: %d)", crNum, len(res.CustomResource))
+	}
+	cr := res.CustomResource[crNum-1].(csmv1.ContainerStorageModule)
+	_, err = step.clientSet.AppsV1().Deployments(cr.Namespace).Get(context.TODO(), name, metav1.GetOptions{})
+	if err == nil {
+		return fmt.Errorf("deployment %s/%s must not be created, but exists", cr.Namespace, name)
+	}
+	if !errors.IsNotFound(err) {
+		return fmt.Errorf("failed to check deployment: %v", err)
+	}
+	return nil
+}
+
+// validateCustomResourceEventContains checks that the CR has an event whose message contains the expected text.
+func (step *Step) validateCustomResourceEventContains(res Resource, crNumStr string, expectedMessage string) error {
+	crNum, err := parseIndex(crNumStr)
+	if err != nil {
+		return err
+	}
+	if crNum < 1 || crNum > len(res.CustomResource) {
+		return fmt.Errorf("CR index %d out of range (total CRs: %d)", crNum, len(res.CustomResource))
+	}
+	cr := res.CustomResource[crNum-1].(csmv1.ContainerStorageModule)
+	events, err := step.clientSet.CoreV1().Events(cr.Namespace).List(context.TODO(), metav1.ListOptions{
+		FieldSelector: fmt.Sprintf("involvedObject.kind=ContainerStorageModule,involvedObject.name=%s", cr.Name),
+	})
+	if err != nil {
+		return fmt.Errorf("failed to list events for CR %s/%s: %v", cr.Namespace, cr.Name, err)
+	}
+	for _, e := range events.Items {
+		if strings.Contains(e.Message, expectedMessage) {
+			return nil
+		}
+	}
+	return fmt.Errorf("no event for CR %s/%s contains %q", cr.Namespace, cr.Name, expectedMessage)
 }
 
 func (step *Step) validateDaemonSetContainerImageContains(res Resource, crNumStr string, expectedSubstring string, container string) error {
@@ -1462,7 +1618,7 @@ func renderTemplate(crType string, templateFile string) (string, error) {
 
 	// Replace all fields in temporary (in memory) string
 	for key, val := range mapValues {
-		envVal := os.Getenv(val)
+		envVal := getEnvWithFallback(val)
 		if envVal == "" && strings.Contains(fileString, key) {
 			return "", fmt.Errorf(
 				"env var %s is empty but template %s contains placeholder %s; "+
@@ -1498,7 +1654,7 @@ func renderFromInSpecTemp(crType string, tempData []byte) (string, error) {
 		// Not a CSM CR (e.g., a Secret). Fall back to text substitution.
 		result := expanded
 		for key, val := range mapValues {
-			envVal := os.Getenv(val)
+			envVal := getEnvWithFallback(val)
 			result = strings.ReplaceAll(result, key, envVal)
 		}
 		return result, nil
@@ -1555,6 +1711,24 @@ func applyEnvSubstitutions(cr *csmv1.ContainerStorageModule, mapValues map[strin
 			substituteEnvSlice(cr.Spec.Modules[i].InitContainer[j].Envs)
 		}
 	}
+}
+
+// envFallbacks names, for optional template variables, the variable used when they are unset.
+var envFallbacks = map[string]string{
+	// A tenant-zone account may only be able to sign in through its access zone's network.
+	"POWERSCALE_ZONE_ENDPOINT": "POWERSCALE_ENDPOINT",
+}
+
+// getEnvWithFallback returns the value of the named environment variable, or of its fallback
+// variable when it is unset.
+func getEnvWithFallback(name string) string {
+	if v := os.Getenv(name); v != "" {
+		return v
+	}
+	if fallback, ok := envFallbacks[name]; ok {
+		return os.Getenv(fallback)
+	}
+	return ""
 }
 
 func determineMap(crType string) (map[string]string, error) {
@@ -2094,10 +2268,7 @@ func (step *Step) validateKubernetesEnvironment(_ Resource) error {
 	fmt.Println("Successfully connected to Kubernetes cluster")
 
 	// Check that CSM operator is not installed using the same approach as validateTestEnvironment
-	operatorNamespace := os.Getenv("OPERATOR_NAMESPACE")
-	if operatorNamespace == "" {
-		operatorNamespace = "dell-csm-operator"
-	}
+	operatorNamespace := operatorNamespaceFromEnv()
 
 	pods, err := fpod.GetPodsInNamespace(context.TODO(), step.clientSet, operatorNamespace, map[string]string{})
 	if err != nil {
@@ -2185,21 +2356,10 @@ func (step *Step) validatePreUpgradeSnapshot(res Resource, crNumStr string) erro
 	}
 	cr := res.CustomResource[crNum-1].(csmv1.ContainerStorageModule)
 
-	found := new(csmv1.ContainerStorageModule)
-	if err := step.ctrlClient.Get(context.TODO(), client.ObjectKey{
-		Namespace: cr.Namespace,
-		Name:      cr.Name,
-	}, found); err != nil {
-		return err
-	}
-
-	annotations := found.GetAnnotations()
-	if annotations == nil {
-		return fmt.Errorf("CR %s has no annotations", cr.Name)
-	}
-
-	if _, exists := annotations["storage.dell.com/PreUpgradeSnapshot"]; !exists {
-		return fmt.Errorf("CR %s does not have PreUpgradeSnapshot annotation", cr.Name)
+	// The operator creates the snapshot asynchronously after the spec change, so poll for it.
+	// It is cleared again once the upgrade has stabilized, so keep the interval short.
+	if err := step.waitForAnnotation(cr.Namespace, cr.Name, preUpgradeSnapshotAnnotation, 60*time.Second); err != nil {
+		return fmt.Errorf("CR %s does not have PreUpgradeSnapshot annotation: %w", cr.Name, err)
 	}
 
 	return nil
@@ -3838,32 +3998,82 @@ func (step *Step) validateCustomResourceDefinition(res Resource, crdName string)
 	return nil
 }
 
-// deleteAuthorizationCRs will delete storage, role, and tenant objects
-func (step *Step) deleteAuthorizationCRs(_ Resource, driver string) error {
-	updatedTemplateFile := ""
-	if driver == "powerflex" {
-		updatedTemplateFile = "temp/authorization-templates/storage_csm_authorization_crs_powerflex.yaml"
-	} else if driver == "powerscale" {
-		updatedTemplateFile = "temp/authorization-templates/storage_csm_authorization_crs_powerscale.yaml"
-	} else if driver == "powermax" {
-		updatedTemplateFile = "temp/authorization-templates/storage_csm_authorization_crs_powermax.yaml"
-	} else if driver == "powerstore" {
-		updatedTemplateFile = "temp/authorization-templates/storage_csm_authorization_crs_powerstore.yaml"
+func authorizationCRCleanupOrder() []string {
+	return []string{
+		"csmrole.csm-authorization.storage.dell.com",
+		"csmtenant.csm-authorization.storage.dell.com",
+		"storage.csm-authorization.storage.dell.com",
+	}
+}
+
+func removeAuthorizationFinalizersForResource(namespace, resource string) error {
+	output, err := execCommandWithOutput("kubectl", "get", resource, "-n", namespace, "-o", "name", "--ignore-not-found")
+	if err != nil {
+		return err
 	}
 
-	// Strip finalizers from authorization CRs before deletion so that the
-	// kubectl delete does not hang indefinitely waiting for the authorization
-	// controller to process them.
+	for _, item := range strings.Fields(output) {
+		// The resource may finish deleting between get and patch; that is not a failure.
+		if out, err := execCommandWithOutput("kubectl", "patch", item, "-n", namespace,
+			"--type", "merge", "-p", `{"metadata":{"finalizers":null}}`); err != nil && !strings.Contains(out, "NotFound") {
+			return err
+		}
+	}
+	return nil
+}
+
+func deleteAuthorizationResource(namespace, resource string, stripFinalizers bool) error {
+	if stripFinalizers {
+		if err := removeAuthorizationFinalizersForResource(namespace, resource); err != nil {
+			return fmt.Errorf("failed to remove finalizers from %s: %w", resource, err)
+		}
+	}
+
+	if err := execCommand("kubectl", "delete", resource, "--all", "-n", namespace,
+		"--wait=true", "--timeout=60s", "--ignore-not-found"); err != nil {
+		return fmt.Errorf("failed to delete %s: %w", resource, err)
+	}
+	return nil
+}
+
+func deleteAuthorizationCRsInOrder(namespace string) error {
+	order := authorizationCRCleanupOrder()
+
+	// Roles and tenants reference Storage objects. Delete them first and wait
+	// for their finalizers to complete before deleting Storage.
+	for _, resource := range order[:2] {
+		if err := deleteAuthorizationResource(namespace, resource, true); err != nil {
+			return err
+		}
+	}
+
+	storage := order[2]
+	if err := deleteAuthorizationResource(namespace, storage, false); err == nil {
+		return nil
+	}
+
+	// If the authorization controller cannot remove the Storage finalizer
+	// after its dependents are gone, force the test cleanup and wait for the
+	// object to disappear.
+	if err := removeAuthorizationFinalizersForResource(namespace, storage); err != nil {
+		return fmt.Errorf("failed to remove finalizers from %s: %w", storage, err)
+	}
+	return deleteAuthorizationResource(namespace, storage, false)
+}
+
+// deleteAuthorizationCRs will delete role and tenant objects before storage.
+func (step *Step) deleteAuthorizationCRs(_ Resource, driver string) error {
+	if driver != "powerflex" && driver != "powerscale" && driver != "powermax" && driver != "powerstore" {
+		return fmt.Errorf("unsupported authorization driver %q", driver)
+	}
+
 	authNS := os.Getenv("E2E_NS_AUTH")
 	if authNS == "" {
 		authNS = "e2e-authorization"
 	}
-	removeAuthorizationFinalizers(authNS)
 
-	cmd := exec.Command("kubectl", "delete", "-f", updatedTemplateFile, "--wait=false", "--ignore-not-found") // #nosec G204
-	err := cmd.Run()
-	if err != nil {
-		return fmt.Errorf("failed to delete csm authorization CRs: %v", err)
+	if err := deleteAuthorizationCRsInOrder(authNS); err != nil {
+		return fmt.Errorf("failed to delete csm authorization CRs: %w", err)
 	}
 	return nil
 }
@@ -4447,20 +4657,20 @@ func (step *Step) setUpTLSSecretWithSAN(res Resource, namespace string) error {
 }
 
 func (step *Step) restoreConfigMap(_ Resource) error {
-	cmd := exec.Command("kubectl", "apply", "-f", "testfiles/common-templates/csm-images-baseline.yaml") // #nosec G204
+	cmd := exec.Command("kubectl", "apply", "-f", csmImagesBaselineFixturePath) // #nosec G204
 	err := cmd.Run()
 	if err != nil {
-		return fmt.Errorf("failed to restore baseline configmap csm-images: %v", err)
+		return fmt.Errorf("failed to restore generated baseline configmap csm-images: %v", err)
 	}
 
 	return nil
 }
 
 func (step *Step) deleteConfigMap(_ Resource) error {
-	cmd := exec.Command("kubectl", "delete", "-f", "testfiles/common-templates/csm-images-baseline.yaml", "--ignore-not-found") // #nosec G204
+	cmd := exec.Command("kubectl", "delete", "-f", csmImagesBaselineFixturePath, "--ignore-not-found") // #nosec G204
 	err := cmd.Run()
 	if err != nil {
-		return fmt.Errorf("failed to delete baseline configmap csm-images: %v", err)
+		return fmt.Errorf("failed to delete generated baseline configmap csm-images: %v", err)
 	}
 
 	return nil
@@ -5471,10 +5681,7 @@ func (step *Step) deleteAllCSMFromNamespace(_ Resource, namespace string) error 
 // setOperatorFailureGracePeriod patches the operator deployment to set a custom
 // FAILURE_GRACE_PERIOD env var and waits for the rollout to complete.
 func (step *Step) setOperatorFailureGracePeriod(res Resource, duration string) error {
-	ns := os.Getenv("OPERATOR_NAMESPACE")
-	if ns == "" {
-		ns = "dell-csm-operator"
-	}
+	ns := operatorNamespaceFromEnv()
 	deployName := "dell-csm-operator-controller-manager"
 
 	dep, err := step.clientSet.AppsV1().Deployments(ns).Get(context.TODO(), deployName, metav1.GetOptions{})
@@ -5516,10 +5723,7 @@ func (step *Step) setOperatorFailureGracePeriod(res Resource, duration string) e
 // setConfigMapImage patches the csm-images ConfigMap to override a specific image key
 // with the given value. Use "Restore ConfigMap" step to undo the change after the test.
 func (step *Step) setConfigMapImage(res Resource, imageKey string, imageValue string) error {
-	ns := os.Getenv("OPERATOR_NAMESPACE")
-	if ns == "" {
-		ns = "dell-csm-operator"
-	}
+	ns := operatorNamespaceFromEnv()
 
 	cm, err := step.clientSet.CoreV1().ConfigMaps(ns).Get(context.TODO(), "csm-images", metav1.GetOptions{})
 	if err != nil {
@@ -6678,6 +6882,482 @@ func (step *Step) waitForSnapshotReady(_ Resource, snapshotName, namespace strin
 			if strings.TrimSpace(string(output)) == "true" {
 				fmt.Printf("             VolumeSnapshot %s/%s is ready\n", ns, snapshotName)
 				return nil
+			}
+		}
+	}
+}
+
+// runZoneAwareSnapshotWorkflow provisions a PowerScale PVC, creates a snapshot through
+// the zone-aware CSI path, verifies the normalized snapshot handle contains the selected
+// access zone, and restores a PVC from that snapshot in the same zone.
+func (step *Step) runZoneAwareSnapshotWorkflow(_ Resource, namespace, zone string) error {
+	ns := os.ExpandEnv(namespace)
+	zone = os.ExpandEnv(zone)
+	isiPath := zoneIsiPath(zone)
+	if zone == "" || isiPath == "" {
+		return fmt.Errorf("POWERSCALE_ACCESS_ZONE and POWERSCALE_ZONE_ISI_PATH must be set")
+	}
+
+	storageClass := "op-e2e-isilon-zone-snapshot"
+	snapshotClass := "op-e2e-isilon-zone-snapshot"
+	sourcePVC := "op-e2e-zone-snapshot-source"
+	snapshot := "op-e2e-zone-snapshot"
+	restoredPVC := "op-e2e-zone-snapshot-restore"
+
+	cleanup := func() {
+		_ = step.deletePVC(Resource{}, restoredPVC, ns)
+		_ = step.deletePVC(Resource{}, sourcePVC, ns)
+		_ = step.deleteVolumeSnapshot(Resource{}, snapshot, ns)
+		_ = step.deleteVolumeSnapshotClass(Resource{}, snapshotClass)
+		_ = execCommand("kubectl", "delete", "sc", storageClass, "--ignore-not-found")
+	}
+	defer cleanup()
+
+	storageClassYAML := fmt.Sprintf(`apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata:
+  name: %s
+provisioner: csi-isilon.dellemc.com
+parameters:
+  AccessZone: %s
+  IsiPath: %s
+  RootClientEnabled: "false"
+reclaimPolicy: Delete
+volumeBindingMode: Immediate
+allowVolumeExpansion: true
+`, storageClass, zone, isiPath)
+	if err := execCommandWithStdin(storageClassYAML, "kubectl", "apply", "-f", "-"); err != nil {
+		return fmt.Errorf("failed to create zone-aware snapshot StorageClass: %v", err)
+	}
+
+	snapshotClassYAML := fmt.Sprintf(`apiVersion: snapshot.storage.k8s.io/v1
+kind: VolumeSnapshotClass
+metadata:
+  name: %s
+driver: csi-isilon.dellemc.com
+deletionPolicy: Delete
+`, snapshotClass)
+	if err := execCommandWithStdin(snapshotClassYAML, "kubectl", "apply", "-f", "-"); err != nil {
+		return fmt.Errorf("failed to create zone-aware VolumeSnapshotClass: %v", err)
+	}
+
+	pvcYAML := fmt.Sprintf(`apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: %s
+  namespace: %s
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 5Gi
+  storageClassName: %s
+`, sourcePVC, ns, storageClass)
+	if err := execCommandWithStdin(pvcYAML, "kubectl", "apply", "-f", "-"); err != nil {
+		return fmt.Errorf("failed to create zone-aware snapshot source PVC: %v", err)
+	}
+	if err := step.waitForPVCBound(Resource{}, sourcePVC, ns); err != nil {
+		return err
+	}
+	if err := runPVCPod(ns, "op-e2e-zone-snapshot-writer", sourcePVC, "echo "+zoneSnapshotMarker+" > /data/marker && sync"); err != nil {
+		return fmt.Errorf("failed to write data to source PVC: %v", err)
+	}
+
+	snapshotYAML := fmt.Sprintf(`apiVersion: snapshot.storage.k8s.io/v1
+kind: VolumeSnapshot
+metadata:
+  name: %s
+  namespace: %s
+spec:
+  volumeSnapshotClassName: %s
+  source:
+    persistentVolumeClaimName: %s
+`, snapshot, ns, snapshotClass, sourcePVC)
+	if err := execCommandWithStdin(snapshotYAML, "kubectl", "apply", "-f", "-"); err != nil {
+		return fmt.Errorf("failed to create zone-aware VolumeSnapshot: %v", err)
+	}
+	if err := step.waitForSnapshotReady(Resource{}, snapshot, ns); err != nil {
+		return err
+	}
+
+	content, err := execCommandWithOutput("kubectl", "get", "volumesnapshot", snapshot, "-n", ns, "-o", "jsonpath={.status.boundVolumeSnapshotContentName}")
+	if err != nil || strings.TrimSpace(content) == "" {
+		return fmt.Errorf("failed to get bound VolumeSnapshotContent for %s/%s: %v", ns, snapshot, err)
+	}
+	handle, err := execCommandWithOutput("kubectl", "get", "volumesnapshotcontent", strings.TrimSpace(content), "-o", "jsonpath={.status.snapshotHandle}")
+	if err != nil {
+		return fmt.Errorf("failed to get snapshot handle from %s: %v", content, err)
+	}
+	if !strings.HasSuffix(strings.TrimSpace(handle), "=_=_="+zone) {
+		return fmt.Errorf("snapshot handle %q does not contain selected access zone %q", strings.TrimSpace(handle), zone)
+	}
+
+	restoreYAML := fmt.Sprintf(`apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: %s
+  namespace: %s
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 5Gi
+  storageClassName: %s
+  dataSource:
+    name: %s
+    kind: VolumeSnapshot
+    apiGroup: snapshot.storage.k8s.io
+`, restoredPVC, ns, storageClass, snapshot)
+	if err := execCommandWithStdin(restoreYAML, "kubectl", "apply", "-f", "-"); err != nil {
+		return fmt.Errorf("failed to restore PVC from zone-aware snapshot: %v", err)
+	}
+	if err := step.waitForPVCBound(Resource{}, restoredPVC, ns); err != nil {
+		return err
+	}
+	if err := runPVCPod(ns, "op-e2e-zone-snapshot-reader", restoredPVC, "grep -q "+zoneSnapshotMarker+" /data/marker"); err != nil {
+		return fmt.Errorf("restored PVC does not contain the data written before the snapshot: %v", err)
+	}
+	fmt.Printf("             Zone-aware snapshot and same-zone restore succeeded for %s\n", zone)
+	return nil
+}
+
+// runCrossZoneRestoreRejectionWorkflow verifies that attempting to restore a snapshot
+// from a source zone into a different target zone is rejected as expected by the zone-aware CSI driver.
+func (step *Step) runCrossZoneRestoreRejectionWorkflow(_ Resource, namespace, sourceZone, targetZone string) error {
+	ns := os.ExpandEnv(namespace)
+	sourceZone = os.ExpandEnv(sourceZone)
+	targetZone = os.ExpandEnv(targetZone)
+	isiPath := zoneIsiPath(sourceZone)
+	targetIsiPath := zoneIsiPath(targetZone)
+	if sourceZone == "" || targetZone == "" || isiPath == "" || targetIsiPath == "" {
+		return fmt.Errorf("POWERSCALE_ACCESS_ZONE and POWERSCALE_ZONE_ISI_PATH must be set")
+	}
+
+	sourceSC := "op-e2e-isilon-cross-source"
+	targetSC := "op-e2e-isilon-cross-target"
+	snapshotClass := "op-e2e-isilon-cross-snapshot"
+	sourcePVC := "op-e2e-cross-source-pvc"
+	snapshot := "op-e2e-cross-snapshot"
+	restorePVC := "op-e2e-cross-restore-pvc"
+
+	cleanup := func() {
+		_ = step.deletePVC(Resource{}, restorePVC, ns)
+		_ = step.deletePVC(Resource{}, sourcePVC, ns)
+		_ = step.deleteVolumeSnapshot(Resource{}, snapshot, ns)
+		_ = step.deleteVolumeSnapshotClass(Resource{}, snapshotClass)
+		_ = execCommand("kubectl", "delete", "sc", sourceSC, targetSC, "--ignore-not-found")
+	}
+	defer cleanup()
+
+	sourceSCYAML := fmt.Sprintf(`apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata:
+  name: %s
+provisioner: csi-isilon.dellemc.com
+parameters:
+  AccessZone: %s
+  IsiPath: %s
+  RootClientEnabled: "false"
+reclaimPolicy: Delete
+volumeBindingMode: Immediate
+`, sourceSC, sourceZone, isiPath)
+	if err := execCommandWithStdin(sourceSCYAML, "kubectl", "apply", "-f", "-"); err != nil {
+		return fmt.Errorf("failed to create source StorageClass: %v", err)
+	}
+
+	targetSCYAML := fmt.Sprintf(`apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata:
+  name: %s
+provisioner: csi-isilon.dellemc.com
+parameters:
+  AccessZone: %s
+  IsiPath: %s
+  RootClientEnabled: "false"
+reclaimPolicy: Delete
+volumeBindingMode: Immediate
+`, targetSC, targetZone, targetIsiPath)
+	if err := execCommandWithStdin(targetSCYAML, "kubectl", "apply", "-f", "-"); err != nil {
+		return fmt.Errorf("failed to create target StorageClass: %v", err)
+	}
+
+	snapClassYAML := fmt.Sprintf(`apiVersion: snapshot.storage.k8s.io/v1
+kind: VolumeSnapshotClass
+metadata:
+  name: %s
+driver: csi-isilon.dellemc.com
+deletionPolicy: Delete
+`, snapshotClass)
+	if err := execCommandWithStdin(snapClassYAML, "kubectl", "apply", "-f", "-"); err != nil {
+		return fmt.Errorf("failed to create VolumeSnapshotClass: %v", err)
+	}
+
+	sourcePVCYAML := fmt.Sprintf(`apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: %s
+  namespace: %s
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 5Gi
+  storageClassName: %s
+`, sourcePVC, ns, sourceSC)
+	if err := execCommandWithStdin(sourcePVCYAML, "kubectl", "apply", "-f", "-"); err != nil {
+		return fmt.Errorf("failed to create source PVC: %v", err)
+	}
+	if err := step.waitForPVCBound(Resource{}, sourcePVC, ns); err != nil {
+		return err
+	}
+
+	snapYAML := fmt.Sprintf(`apiVersion: snapshot.storage.k8s.io/v1
+kind: VolumeSnapshot
+metadata:
+  name: %s
+  namespace: %s
+spec:
+  volumeSnapshotClassName: %s
+  source:
+    persistentVolumeClaimName: %s
+`, snapshot, ns, snapshotClass, sourcePVC)
+	if err := execCommandWithStdin(snapYAML, "kubectl", "apply", "-f", "-"); err != nil {
+		return fmt.Errorf("failed to create VolumeSnapshot: %v", err)
+	}
+	if err := step.waitForSnapshotReady(Resource{}, snapshot, ns); err != nil {
+		return err
+	}
+
+	restorePVCYAML := fmt.Sprintf(`apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: %s
+  namespace: %s
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 5Gi
+  storageClassName: %s
+  dataSource:
+    name: %s
+    kind: VolumeSnapshot
+    apiGroup: snapshot.storage.k8s.io
+`, restorePVC, ns, targetSC, snapshot)
+	if err := execCommandWithStdin(restorePVCYAML, "kubectl", "apply", "-f", "-"); err != nil {
+		return fmt.Errorf("failed to create cross-zone restore PVC: %v", err)
+	}
+
+	// The driver must reject the restore with its zone-mismatch error. A PVC that is merely
+	// unbound (driver down, image pull failure, ...) is not accepted as a rejection.
+	const rejection = "Cross-zone restore is not supported"
+	deadline := time.After(180 * time.Second)
+	ticker := time.NewTicker(5 * time.Second)
+	defer ticker.Stop()
+	var events string
+	for {
+		select {
+		case <-deadline:
+			return fmt.Errorf("cross-zone restore PVC %s/%s was not rejected with %q; events: %s", ns, restorePVC, rejection, events)
+		case <-ticker.C:
+			phase, _ := execCommandWithOutput("kubectl", "get", "pvc", restorePVC, "-n", ns, "-o", "jsonpath={.status.phase}")
+			if strings.TrimSpace(phase) == "Bound" {
+				return fmt.Errorf("cross-zone restore unexpectedly succeeded (PVC %s/%s is Bound)", ns, restorePVC)
+			}
+			events, _ = execCommandWithOutput("kubectl", "get", "events", "-n", ns,
+				"--field-selector", "involvedObject.kind=PersistentVolumeClaim,involvedObject.name="+restorePVC,
+				"-o", "jsonpath={.items[*].message}")
+			if strings.Contains(events, rejection) && strings.Contains(events, sourceZone) && strings.Contains(events, targetZone) {
+				fmt.Printf("             Cross-zone restore rejection verified: %s -> %s\n", sourceZone, targetZone)
+				return nil
+			}
+		}
+	}
+}
+
+// runZoneAwareSnapshotDeletionWorkflow verifies creating and deleting a zone-aware snapshot.
+func (step *Step) runZoneAwareSnapshotDeletionWorkflow(_ Resource, namespace, zone string) error {
+	ns := os.ExpandEnv(namespace)
+	zone = os.ExpandEnv(zone)
+	isiPath := zoneIsiPath(zone)
+	if zone == "" || isiPath == "" {
+		return fmt.Errorf("POWERSCALE_ACCESS_ZONE and POWERSCALE_ZONE_ISI_PATH must be set")
+	}
+
+	storageClass := "op-e2e-isilon-zone-del"
+	snapshotClass := "op-e2e-isilon-zone-del"
+	sourcePVC := "op-e2e-zone-del-source"
+	snapshot := "op-e2e-zone-del-snapshot"
+
+	cleanup := func() {
+		_ = step.deletePVC(Resource{}, sourcePVC, ns)
+		_ = step.deleteVolumeSnapshot(Resource{}, snapshot, ns)
+		_ = step.deleteVolumeSnapshotClass(Resource{}, snapshotClass)
+		_ = execCommand("kubectl", "delete", "sc", storageClass, "--ignore-not-found")
+	}
+	defer cleanup()
+
+	scYAML := fmt.Sprintf(`apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata:
+  name: %s
+provisioner: csi-isilon.dellemc.com
+parameters:
+  AccessZone: %s
+  IsiPath: %s
+  RootClientEnabled: "false"
+reclaimPolicy: Delete
+volumeBindingMode: Immediate
+`, storageClass, zone, isiPath)
+	if err := execCommandWithStdin(scYAML, "kubectl", "apply", "-f", "-"); err != nil {
+		return fmt.Errorf("failed to create StorageClass: %v", err)
+	}
+
+	snapClassYAML := fmt.Sprintf(`apiVersion: snapshot.storage.k8s.io/v1
+kind: VolumeSnapshotClass
+metadata:
+  name: %s
+driver: csi-isilon.dellemc.com
+deletionPolicy: Delete
+`, snapshotClass)
+	if err := execCommandWithStdin(snapClassYAML, "kubectl", "apply", "-f", "-"); err != nil {
+		return fmt.Errorf("failed to create VolumeSnapshotClass: %v", err)
+	}
+
+	pvcYAML := fmt.Sprintf(`apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: %s
+  namespace: %s
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 5Gi
+  storageClassName: %s
+`, sourcePVC, ns, storageClass)
+	if err := execCommandWithStdin(pvcYAML, "kubectl", "apply", "-f", "-"); err != nil {
+		return fmt.Errorf("failed to create source PVC: %v", err)
+	}
+	if err := step.waitForPVCBound(Resource{}, sourcePVC, ns); err != nil {
+		return err
+	}
+
+	snapYAML := fmt.Sprintf(`apiVersion: snapshot.storage.k8s.io/v1
+kind: VolumeSnapshot
+metadata:
+  name: %s
+  namespace: %s
+spec:
+  volumeSnapshotClassName: %s
+  source:
+    persistentVolumeClaimName: %s
+`, snapshot, ns, snapshotClass, sourcePVC)
+	if err := execCommandWithStdin(snapYAML, "kubectl", "apply", "-f", "-"); err != nil {
+		return fmt.Errorf("failed to create VolumeSnapshot: %v", err)
+	}
+	if err := step.waitForSnapshotReady(Resource{}, snapshot, ns); err != nil {
+		return err
+	}
+
+	content, err := execCommandWithOutput("kubectl", "get", "volumesnapshot", snapshot, "-n", ns, "-o", "jsonpath={.status.boundVolumeSnapshotContentName}")
+	if err != nil || strings.TrimSpace(content) == "" {
+		return fmt.Errorf("failed to get bound VolumeSnapshotContent: %v", err)
+	}
+	contentName := strings.TrimSpace(content)
+
+	// Now delete the VolumeSnapshot and verify cleanup
+	if err := execCommand("kubectl", "delete", "volumesnapshot", snapshot, "-n", ns); err != nil {
+		return fmt.Errorf("failed to delete VolumeSnapshot: %v", err)
+	}
+
+	timeout := 60 * time.Second
+	deadline := time.After(timeout)
+	ticker := time.NewTicker(3 * time.Second)
+	defer ticker.Stop()
+
+	var lastErr error
+	for {
+		select {
+		case <-deadline:
+			return fmt.Errorf("timed out waiting for VolumeSnapshotContent %s to be deleted (last error: %v)", contentName, lastErr)
+		case <-ticker.C:
+			out, err := execCommandWithOutput("kubectl", "get", "volumesnapshotcontent", contentName)
+			if err == nil {
+				continue
+			}
+			if strings.Contains(out, "NotFound") {
+				fmt.Printf("             Zone-aware VolumeSnapshot and Content %s deleted successfully\n", contentName)
+				return nil
+			}
+			lastErr = err
+		}
+	}
+}
+
+// zoneSnapshotMarker is written to the source PVC before the snapshot and read back from the restored PVC.
+const zoneSnapshotMarker = "zone-aware-snapshot-e2e"
+
+// zoneIsiPath returns the CSI base path for an access zone. System uses the
+// standard CSI path; tenant zones use the configured E2E zone path.
+func zoneIsiPath(zone string) string {
+	if strings.EqualFold(zone, "System") {
+		if path := os.Getenv("POWERSCALE_SYSTEM_ISI_PATH"); path != "" {
+			return path
+		}
+		return "/ifs/data/csi"
+	}
+	return os.Getenv("POWERSCALE_ZONE_ISI_PATH")
+}
+
+// runPVCPod runs a short-lived pod that mounts pvc at /data, runs script, and waits for it to succeed.
+func runPVCPod(ns, podName, pvc, script string) error {
+	podYAML := fmt.Sprintf(`apiVersion: v1
+kind: Pod
+metadata:
+  name: %s
+  namespace: %s
+spec:
+  restartPolicy: Never
+  containers:
+    - name: verify
+      image: busybox:latest
+      command: ["sh", "-c", %q]
+      volumeMounts:
+        - name: data
+          mountPath: /data
+  volumes:
+    - name: data
+      persistentVolumeClaim:
+        claimName: %s
+`, podName, ns, script, pvc)
+	if err := execCommandWithStdin(podYAML, "kubectl", "apply", "-f", "-"); err != nil {
+		return fmt.Errorf("failed to create pod %s/%s: %v", ns, podName, err)
+	}
+	defer func() {
+		_ = execCommand("kubectl", "delete", "pod", podName, "-n", ns, "--ignore-not-found", "--wait=true")
+	}()
+
+	deadline := time.After(180 * time.Second)
+	ticker := time.NewTicker(5 * time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-deadline:
+			return fmt.Errorf("timed out waiting for pod %s/%s to complete", ns, podName)
+		case <-ticker.C:
+			phase, _ := execCommandWithOutput("kubectl", "get", "pod", podName, "-n", ns, "-o", "jsonpath={.status.phase}")
+			switch strings.TrimSpace(phase) {
+			case "Succeeded":
+				return nil
+			case "Failed":
+				logs, _ := execCommandWithOutput("kubectl", "logs", podName, "-n", ns)
+				return fmt.Errorf("pod %s/%s failed: %s", ns, podName, strings.TrimSpace(logs))
 			}
 		}
 	}
@@ -8441,4 +9121,331 @@ func (step *Step) disableReplicationPrometheusRule(res Resource, crNumStr string
 		return step.ctrlClient.Update(context.TODO(), found)
 	}
 	return fmt.Errorf("replication module is not configured in CR %s", cr.Name)
+}
+
+const (
+	configVersionAnnotation           = "storage.dell.com/CSMOperatorConfigVersion"
+	csmVersionAnnotation              = "storage.dell.com/CSMVersion"
+	previouslyAppliedAnnotation       = "storage.dell.com/PreviouslyAppliedConfiguration"
+	preUpgradeSnapshotAnnotation      = "storage.dell.com/PreUpgradeSnapshot"
+	upgradeRollbackEligibleAnnotation = "storage.dell.com/UpgradeRollbackEligible"
+)
+
+// spoofedSources remembers, per CR, the source CSM version a simulate step seeded. The operator
+// rewrites the previously applied annotation once the sync runs, so the annotation cannot be
+// used to report the source after the upgrade.
+var spoofedSources sync.Map
+
+func spoofedSourceKey(cr *csmv1.ContainerStorageModule) string {
+	return cr.Namespace + "/" + cr.Name
+}
+
+// spoofedSource returns the source CSM version seeded for the CR, falling back to the
+// previously applied annotation when no simulate step ran.
+func spoofedSource(cr *csmv1.ContainerStorageModule) string {
+	if source, ok := spoofedSources.Load(spoofedSourceKey(cr)); ok {
+		return source.(string)
+	}
+	return previouslyAppliedVersion(cr)
+}
+
+// previouslyAppliedSnapshot returns what an older operator would have stored in the previously
+// applied annotation: the full CR as last applied, in the same form the operator writes it (no
+// status, no managed fields, no previously applied or last-applied annotation), with spec.version
+// set to csmVersion. cr is not modified.
+func previouslyAppliedSnapshot(cr *csmv1.ContainerStorageModule, csmVersion string) (string, error) {
+	applied := cr.DeepCopy()
+	annotations := applied.GetAnnotations()
+	delete(annotations, previouslyAppliedAnnotation)
+	delete(annotations, "kubectl.kubernetes.io/last-applied-configuration")
+	applied.SetAnnotations(annotations)
+	applied.ManagedFields = nil
+	applied.Status = csmv1.ContainerStorageModuleStatus{}
+	applied.Spec.Version = csmVersion
+	applied.Spec.Driver.ConfigVersion = ""
+	out, err := json.Marshal(applied)
+	if err != nil {
+		return "", fmt.Errorf("marshal previously applied configuration: %w", err)
+	}
+	return string(out), nil
+}
+
+// checkSkipUpgradeCompleted returns an error unless the CR shows that an upgrade to
+// targetVersion/targetConfig actually ran and finished. Evidence that the sync ran is required
+// (spec.version, the CSM and config version annotations and the previously applied version all
+// at the target), because a CR that is Succeeded with no snapshot and no marker is also what an
+// operator that has not reconciled the spoofed CR yet looks like.
+func checkSkipUpgradeCompleted(cr *csmv1.ContainerStorageModule, targetVersion, targetConfig string) error {
+	annotations := cr.GetAnnotations()
+	if cr.Spec.Version != targetVersion {
+		return fmt.Errorf("CR %s spec.version is %s, expected %s: the upgrade has not been applied yet", cr.Name, cr.Spec.Version, targetVersion)
+	}
+	if got := annotations[configVersionAnnotation]; got != targetConfig {
+		return fmt.Errorf("CR %s %s is %q, expected %q: the upgrade has not been applied yet", cr.Name, configVersionAnnotation, got, targetConfig)
+	}
+	if got := annotations[csmVersionAnnotation]; got != targetVersion {
+		return fmt.Errorf("CR %s %s is %q, expected %q: the upgrade has not been applied yet", cr.Name, csmVersionAnnotation, got, targetVersion)
+	}
+	if got := previouslyAppliedVersion(cr); got != targetVersion {
+		return fmt.Errorf("CR %s previously applied version is %s, expected %s: the sync has not run yet", cr.Name, got, targetVersion)
+	}
+	if cr.Status.State != constants.Succeeded {
+		return fmt.Errorf("CR %s state is %s, expected Succeeded", cr.Name, cr.Status.State)
+	}
+	if _, exists := annotations[preUpgradeSnapshotAnnotation]; exists {
+		return fmt.Errorf("CR %s has a PreUpgradeSnapshot annotation after a skip upgrade", cr.Name)
+	}
+	if _, exists := annotations[upgradeRollbackEligibleAnnotation]; exists {
+		return fmt.Errorf("CR %s still has the %s annotation after the skip upgrade completed", cr.Name, upgradeRollbackEligibleAnnotation)
+	}
+	return nil
+}
+
+// getCR returns the live copy of the CR with the given 1-based index.
+func (step *Step) getCR(res Resource, crNumStr string) (csmv1.ContainerStorageModule, *csmv1.ContainerStorageModule, error) {
+	crNum, err := parseIndex(crNumStr)
+	if err != nil {
+		return csmv1.ContainerStorageModule{}, nil, err
+	}
+	cr := res.CustomResource[crNum-1].(csmv1.ContainerStorageModule)
+	found := new(csmv1.ContainerStorageModule)
+	if err := step.ctrlClient.Get(context.TODO(), client.ObjectKey{Namespace: cr.Namespace, Name: cr.Name}, found); err != nil {
+		return cr, nil, err
+	}
+	return cr, found, nil
+}
+
+// simulateUpgradeFrom makes a running CR look as if the previous operator had deployed it at
+// csmVersion with driver/module config version configVersion, then bumps the CR generation so
+// the operator reconciles it. The operator then evaluates an upgrade from that release to the
+// current one. This lets E2E cover skip upgrades (sources older than the N-2 window, whose
+// images and configuration the operator no longer carries) without installing an older operator.
+func (step *Step) simulateUpgradeFrom(res Resource, csmVersion, configVersion, crNumStr string) error {
+	return step.seedUpgradeSource(res, csmVersion, configVersion, crNumStr, false)
+}
+
+// simulateAutoUpgradeFrom is simulateUpgradeFrom for spec.upgrade: auto. It also sets spec.version
+// to csmVersion and spec.upgrade to auto, so the operator must move the CR to the latest release itself.
+func (step *Step) simulateAutoUpgradeFrom(res Resource, csmVersion, configVersion, crNumStr string) error {
+	return step.seedUpgradeSource(res, csmVersion, configVersion, crNumStr, true)
+}
+
+func (step *Step) seedUpgradeSource(res Resource, csmVersion, configVersion, crNumStr string, autoUpgrade bool) error {
+	mode := "manual"
+	if autoUpgrade {
+		mode = "auto"
+	}
+	fmt.Printf("[skip-upgrade] Spoofing source CSM version %s with config version %s for %s upgrade on CR %s\n", csmVersion, configVersion, mode, crNumStr)
+	var lastErr error
+	for attempt := 0; attempt < 5; attempt++ {
+		_, found, err := step.getCR(res, crNumStr)
+		if err != nil {
+			return err
+		}
+
+		// Build the previously applied configuration from the live CR before any change below, so
+		// it carries the full spec an older operator would have stored, not just the version.
+		previouslyApplied, err := previouslyAppliedSnapshot(found, csmVersion)
+		if err != nil {
+			return err
+		}
+
+		annotations := found.GetAnnotations()
+		if annotations == nil {
+			annotations = map[string]string{}
+		}
+		annotations[configVersionAnnotation] = configVersion
+		annotations[csmVersionAnnotation] = csmVersion
+		annotations[previouslyAppliedAnnotation] = previouslyApplied
+		delete(annotations, preUpgradeSnapshotAnnotation)
+		delete(annotations, upgradeRollbackEligibleAnnotation)
+		found.SetAnnotations(annotations)
+
+		if autoUpgrade {
+			found.Spec.Version = csmVersion
+			found.Spec.Upgrade = csmv1.UpgradePolicyAuto
+		} else {
+			// Annotation-only updates do not change the generation and are ignored by the
+			// operator, so flip forceRemoveDriver to trigger a reconcile.
+			forceRemove := found.Spec.Driver.ForceRemoveDriver == nil || *found.Spec.Driver.ForceRemoveDriver
+			flipped := !forceRemove
+			found.Spec.Driver.ForceRemoveDriver = &flipped
+		}
+
+		if lastErr = step.ctrlClient.Update(context.TODO(), found); lastErr == nil {
+			spoofedSources.Store(spoofedSourceKey(found), csmVersion)
+			return nil
+		}
+		time.Sleep(time.Second)
+	}
+	return lastErr
+}
+
+// resetSimulatedUpgradeState restores the current sample's version and removes the spoofed
+// source annotations before cleanup. The operator skips the upgrade policy check for a CR being
+// deleted, so this reset is only needed for operator builds that predate that behavior.
+func (step *Step) resetSimulatedUpgradeState(res Resource, crNumStr string) error {
+	cr, found, err := step.getCR(res, crNumStr)
+	if err != nil {
+		return err
+	}
+	info := version.GetInfo()
+	if info == nil {
+		return fmt.Errorf("version.Init has not been called")
+	}
+	entity := driverTypeToMappingKey(string(cr.Spec.Driver.CSIDriverType))
+	configVersion := info.ConfigVersion(entity, cr.Spec.Version)
+	if configVersion == "" {
+		return fmt.Errorf("no config version for %s at CSM %s", entity, cr.Spec.Version)
+	}
+	found.Spec.Version = cr.Spec.Version
+	found.Spec.Upgrade = cr.Spec.Upgrade
+	found.Spec.Driver.ConfigVersion = ""
+	if found.Spec.Driver.ForceRemoveDriver == nil {
+		found.Spec.Driver.ForceRemoveDriver = cr.Spec.Driver.ForceRemoveDriver
+	}
+	annotations := found.GetAnnotations()
+	delete(annotations, configVersionAnnotation)
+	annotations[configVersionAnnotation] = configVersion
+	annotations[csmVersionAnnotation] = cr.Spec.Version
+	delete(annotations, previouslyAppliedAnnotation)
+	delete(annotations, preUpgradeSnapshotAnnotation)
+	delete(annotations, upgradeRollbackEligibleAnnotation)
+	found.SetAnnotations(annotations)
+	fmt.Printf("[skip-upgrade] Restored current CSM version %s/config version %s on CR %s for cleanup\n", cr.Spec.Version, configVersion, cr.Name)
+	if err := step.ctrlClient.Update(context.TODO(), found); err != nil {
+		return err
+	}
+	spoofedSources.Delete(spoofedSourceKey(found))
+	return nil
+}
+
+// validateNoPreUpgradeSnapshot validates that the CR has no PreUpgradeSnapshot annotation.
+func (step *Step) validateNoPreUpgradeSnapshot(res Resource, crNumStr string) error {
+	cr, found, err := step.getCR(res, crNumStr)
+	if err != nil {
+		return err
+	}
+	if _, exists := found.GetAnnotations()[preUpgradeSnapshotAnnotation]; exists {
+		return fmt.Errorf("CR %s has a PreUpgradeSnapshot annotation but a skip upgrade must not create one", cr.Name)
+	}
+	return nil
+}
+
+// validateSkipUpgradeCompleted validates that a skip upgrade ran and finished: the CR reached the
+// current release (spec.version, CSM and config version annotations, previously applied version),
+// is Succeeded, has no snapshot, and the rollback-eligibility marker was cleaned up.
+func (step *Step) validateSkipUpgradeCompleted(res Resource, crNumStr string) error {
+	cr, found, err := step.getCR(res, crNumStr)
+	if err != nil {
+		return err
+	}
+	info := version.GetInfo()
+	if info == nil {
+		return fmt.Errorf("version.Init has not been called")
+	}
+	entity := driverTypeToMappingKey(string(cr.Spec.Driver.CSIDriverType))
+	targetConfig := info.ConfigVersion(entity, cr.Spec.Version)
+	if targetConfig == "" {
+		return fmt.Errorf("no config version for %s at CSM %s", entity, cr.Spec.Version)
+	}
+	if err := checkSkipUpgradeCompleted(found, cr.Spec.Version, targetConfig); err != nil {
+		return err
+	}
+	fmt.Printf("[skip-upgrade] Skip upgrade possible: CR %s upgraded from spoofed source CSM %s to CSM %s (config %s); no snapshot or rollback marker remains\n", cr.Name, spoofedSource(found), cr.Spec.Version, targetConfig)
+	return nil
+}
+
+// validateSkipUpgradeRejected validates that a source below the floor was rejected and did not
+// create a snapshot. It prints the negative policy result for readable E2E output.
+func (step *Step) validateSkipUpgradeRejected(res Resource, crNumStr string) error {
+	cr, found, err := step.getCR(res, crNumStr)
+	if err != nil {
+		return err
+	}
+	if found.Status.State != constants.Failed {
+		return fmt.Errorf("CR %s state is %s, expected Failed", cr.Name, found.Status.State)
+	}
+	if _, exists := found.GetAnnotations()[preUpgradeSnapshotAnnotation]; exists {
+		return fmt.Errorf("CR %s has a PreUpgradeSnapshot annotation after a rejected upgrade", cr.Name)
+	}
+	fmt.Printf("[skip-upgrade] Skip upgrade not possible: CR %s source CSM %s is below the configured floor; manual upgrade is required\n", cr.Name, spoofedSource(found))
+	return nil
+}
+
+// previouslyAppliedVersion returns the source spec.version used by the simulation.
+func previouslyAppliedVersion(cr *csmv1.ContainerStorageModule) string {
+	var applied struct {
+		Spec struct {
+			Version string `json:"version"`
+		} `json:"spec"`
+	}
+	previous := cr.GetAnnotations()[previouslyAppliedAnnotation]
+	if previous == "" || json.Unmarshal([]byte(previous), &applied) != nil || applied.Spec.Version == "" {
+		return "unknown"
+	}
+	return applied.Spec.Version
+}
+
+// validateSkipUpgradeNotRolledBack validates that a failed skip upgrade was left in place: the
+// CR is Failed, is marked not rollback eligible, has no snapshot, and still requests the new version.
+func (step *Step) validateSkipUpgradeNotRolledBack(res Resource, crNumStr string) error {
+	cr, found, err := step.getCR(res, crNumStr)
+	if err != nil {
+		return err
+	}
+	if found.Status.State != constants.Failed {
+		return fmt.Errorf("CR %s state is %s, expected Failed", cr.Name, found.Status.State)
+	}
+	annotations := found.GetAnnotations()
+	if marker := annotations[upgradeRollbackEligibleAnnotation]; marker != "false" {
+		return fmt.Errorf("CR %s has %s=%q, expected \"false\"", cr.Name, upgradeRollbackEligibleAnnotation, marker)
+	}
+	if _, exists := annotations[preUpgradeSnapshotAnnotation]; exists {
+		return fmt.Errorf("CR %s has a PreUpgradeSnapshot annotation but a skip upgrade must not create one", cr.Name)
+	}
+	if found.Spec.Version != cr.Spec.Version {
+		return fmt.Errorf("CR %s spec.version is %s, expected it to remain %s (no rollback)", cr.Name, found.Spec.Version, cr.Spec.Version)
+	}
+	return nil
+}
+
+// validateEventContaining validates that an event whose message contains text was recorded for the CR.
+func (step *Step) validateEventContaining(res Resource, text, crNumStr string) error {
+	cr, found, err := step.getCR(res, crNumStr)
+	if err != nil {
+		return err
+	}
+	events, err := step.clientSet.CoreV1().Events(cr.Namespace).List(context.TODO(), metav1.ListOptions{
+		FieldSelector: "involvedObject.uid=" + string(found.UID),
+	})
+	if err != nil {
+		return err
+	}
+	for _, event := range events.Items {
+		if strings.Contains(event.Message, text) {
+			return nil
+		}
+	}
+	return fmt.Errorf("no event containing %q found for CR %s", text, cr.Name)
+}
+
+// validateNoEventContaining validates that no event whose message contains text was recorded for the CR.
+func (step *Step) validateNoEventContaining(res Resource, text, crNumStr string) error {
+	cr, found, err := step.getCR(res, crNumStr)
+	if err != nil {
+		return err
+	}
+	events, err := step.clientSet.CoreV1().Events(cr.Namespace).List(context.TODO(), metav1.ListOptions{
+		FieldSelector: "involvedObject.uid=" + string(found.UID),
+	})
+	if err != nil {
+		return err
+	}
+	for _, event := range events.Items {
+		if strings.Contains(event.Message, text) {
+			return fmt.Errorf("unexpected event %q found for CR %s", event.Message, cr.Name)
+		}
+	}
+	return nil
 }

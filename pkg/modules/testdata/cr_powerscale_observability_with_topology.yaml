@@ -17,7 +17,7 @@ spec:
     - name: observability
       # enabled: Enable/Disable observability
       enabled: true
-      configVersion: v1.14.0
+      configVersion: v1.15.0
       components:
         - name: otel-collector
           # enabled: Enable/Disable OpenTelemetry Collector

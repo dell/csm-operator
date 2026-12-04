@@ -52,6 +52,25 @@ type rawEntity struct {
 	Modules        map[string]string `yaml:"modules"`
 }
 
+// upgradePolicyKey is the reserved top-level key in csm-releases.yaml that holds
+// the upgrade policy rather than a CSM release.
+const upgradePolicyKey = "upgradePolicy"
+
+// windowSize is the number of most recent minor releases (Latest, N-1, N-2)
+// that the running operator fully supports, including rollback.
+const windowSize = 3
+
+// UpgradePolicy mirrors the upgradePolicy section of csm-releases.yaml.
+type UpgradePolicy struct {
+	// SkipUpgradeFloor is the oldest CSM release that may be upgraded directly
+	// to the current release, even when it is outside the N-2 window.
+	SkipUpgradeFloor string `yaml:"skipUpgradeFloor"`
+	// SkipUpgradeFloorConfigVersions is the SkipUpgradeFloor expressed as the
+	// oldest driver/module config version per entity. It is used for CRs that
+	// carry only a config version (no spec.version).
+	SkipUpgradeFloorConfigVersions map[string]string `yaml:"skipUpgradeFloorConfigVersions"`
+}
+
 // Info holds parsed version information from csm-releases.yaml.
 type Info struct {
 	// CSMVersions holds the representative CSM operator version for each
@@ -71,6 +90,9 @@ type Info struct {
 	// moduleVersions maps driver → driver configVersion → module → module
 	// configVersion.
 	moduleVersions map[string]map[string]map[string]string
+
+	// policy holds the upgradePolicy section, if present.
+	policy UpgradePolicy
 }
 
 // Cached singleton loaded via Init.
@@ -130,9 +152,30 @@ func Load(csmReleasesPath string) (*Info, error) {
 		return nil, fmt.Errorf("read csm releases file %s: %w", csmReleasesPath, err)
 	}
 
-	var raw map[string]map[string]rawEntity
-	if err := yaml.Unmarshal(data, &raw); err != nil {
+	var nodes map[string]yaml.Node
+	if err := yaml.Unmarshal(data, &nodes); err != nil {
 		return nil, fmt.Errorf("unmarshal csm releases file: %w", err)
+	}
+
+	var policy UpgradePolicy
+	raw := make(map[string]map[string]rawEntity, len(nodes))
+	for key, node := range nodes {
+		if key == upgradePolicyKey {
+			if err := node.Decode(&policy); err != nil {
+				return nil, fmt.Errorf("unmarshal %s in %s: %w", upgradePolicyKey, csmReleasesPath, err)
+			}
+			if policy.SkipUpgradeFloor != "" {
+				if _, err := ParseSemver(policy.SkipUpgradeFloor); err != nil {
+					return nil, fmt.Errorf("invalid skipUpgradeFloor in %s: %w", csmReleasesPath, err)
+				}
+			}
+			continue
+		}
+		var entities map[string]rawEntity
+		if err := node.Decode(&entities); err != nil {
+			return nil, fmt.Errorf("unmarshal csm releases file: %w", err)
+		}
+		raw[key] = entities
 	}
 
 	configVersions := map[string]map[string]string{}
@@ -200,6 +243,7 @@ func Load(csmReleasesPath string) (*Info, error) {
 		configVersions: configVersions,
 		minUpgradeFrom: minUpgradeFrom,
 		moduleVersions: moduleVersions,
+		policy:         policy,
 	}
 	loadCache[csmReleasesPath] = info
 	return info, nil
@@ -316,6 +360,60 @@ func (info *Info) MinUpgradeFrom(entity, configVersion string) string {
 		return m[configVersion]
 	}
 	return ""
+}
+
+// SkipUpgradeFloor returns the oldest CSM release allowed to skip upgrade
+// directly to the current release. Empty when no upgradePolicy is configured.
+func (info *Info) SkipUpgradeFloor() string {
+	return info.policy.SkipUpgradeFloor
+}
+
+// SkipUpgradeFloorConfigVersion returns the oldest config version of entity
+// that is at or above the skip-upgrade floor. Empty when not configured.
+func (info *Info) SkipUpgradeFloorConfigVersion(entity string) string {
+	return info.policy.SkipUpgradeFloorConfigVersions[entity]
+}
+
+// windowMinors returns the (major, minor) pairs of the Latest, N-1 and N-2
+// minor releases, computed globally from CSMVersions.
+func (info *Info) windowMinors() [][2]int {
+	minors := make([][2]int, 0, windowSize)
+	for i := 0; i < windowSize && i < len(info.CSMVersions); i++ {
+		if pv, err := ParseSemver(info.CSMVersions[i]); err == nil {
+			minors = append(minors, [2]int{pv.Major, pv.Minor})
+		}
+	}
+	return minors
+}
+
+// IsCSMVersionInWindow reports whether csmVersion belongs to one of the Latest,
+// N-1 or N-2 minor releases supported by this operator. The patch number is
+// ignored, so an unlisted patch of a window minor is still in the window.
+func (info *Info) IsCSMVersionInWindow(csmVersion string) (bool, error) {
+	pv, err := ParseSemver(csmVersion)
+	if err != nil {
+		return false, err
+	}
+	for _, m := range info.windowMinors() {
+		if m[0] == pv.Major && m[1] == pv.Minor {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// IsConfigVersionInWindow reports whether configVersion is the config version
+// of entity for any release inside the N-2 window.
+func (info *Info) IsConfigVersionInWindow(entity, configVersion string) bool {
+	for csmVer, cfgVer := range info.configVersions[entity] {
+		if cfgVer != configVersion {
+			continue
+		}
+		if in, err := info.IsCSMVersionInWindow(csmVer); err == nil && in {
+			return true
+		}
+	}
+	return false
 }
 
 // pathTokenRe matches version tokens like {entity} (latest) or {entity:n-1}.

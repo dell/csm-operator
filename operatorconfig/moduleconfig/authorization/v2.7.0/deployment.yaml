@@ -1,0 +1,727 @@
+# Proxy service
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: proxy-server
+  namespace: <NAMESPACE>
+---
+kind: ClusterRole
+apiVersion: rbac.authorization.k8s.io/v1
+metadata:
+  name: csm-auth-proxy-server
+rules:
+  - apiGroups: [""]
+    resources: ["events"]
+    verbs: ["watch"]
+  - apiGroups: ["csm-authorization.storage.dell.com"]
+    resources: ["storages", "csmtenants"]
+    verbs: ["get", "list"]
+---
+# Allow the proxy-server to read the roles ConfigMap used for policy evaluation.
+kind: Role
+apiVersion: rbac.authorization.k8s.io/v1
+metadata:
+  name: proxy-server-configmap-reader
+  namespace: <NAMESPACE>
+rules:
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    resourceNames: ["common"]
+    verbs: ["get", "list", "watch"]
+---
+kind: RoleBinding
+apiVersion: rbac.authorization.k8s.io/v1
+metadata:
+  name: proxy-server-configmap-reader
+  namespace: <NAMESPACE>
+subjects:
+  - kind: ServiceAccount
+    name: proxy-server
+    namespace: <NAMESPACE>
+roleRef:
+  kind: Role
+  name: proxy-server-configmap-reader
+  apiGroup: rbac.authorization.k8s.io
+---
+kind: ClusterRoleBinding
+apiVersion: rbac.authorization.k8s.io/v1
+metadata:
+  name: proxy-server
+subjects:
+  - kind: ServiceAccount
+    name: proxy-server
+    namespace: <NAMESPACE>
+roleRef:
+  kind: ClusterRole
+  name: csm-auth-proxy-server
+  apiGroup: rbac.authorization.k8s.io
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: proxy-server-tokenreview-binding
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: system:auth-delegator
+subjects:
+  - kind: ServiceAccount
+    name: proxy-server
+    namespace: <NAMESPACE>
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: proxy-server
+  namespace: <NAMESPACE>
+spec:
+  selector:
+    app: proxy-server
+  ports:
+    - name: http
+      protocol: TCP
+      port: 8080
+      targetPort: 8080
+---
+# Tenant Service
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: tenant-service
+  namespace: <NAMESPACE>
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: tenant-service-tokenreview-binding
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: system:auth-delegator
+subjects:
+  - kind: ServiceAccount
+    name: tenant-service
+    namespace: <NAMESPACE>
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: tenant-service
+  namespace: <NAMESPACE>
+spec:
+  selector:
+    app: tenant-service
+  ports:
+    - port: 50051
+      targetPort: 50051
+      name: grpc
+---
+# Role Service
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: role-service
+  namespace: <NAMESPACE>
+---
+kind: ClusterRole
+apiVersion: rbac.authorization.k8s.io/v1
+metadata:
+  name: csm-auth-role-service
+rules:
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    verbs: ["get", "patch"]
+---
+kind: ClusterRoleBinding
+apiVersion: rbac.authorization.k8s.io/v1
+metadata:
+  name: role-service
+subjects:
+  - kind: ServiceAccount
+    name: role-service
+    namespace: <NAMESPACE>
+roleRef:
+  kind: ClusterRole
+  name: csm-auth-role-service
+  apiGroup: rbac.authorization.k8s.io
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: role-service
+  namespace: <NAMESPACE>
+  labels:
+    app: role-service
+spec:
+  replicas: <AUTHORIZATION_ROLE_SERVICE_REPLICAS>
+  selector:
+    matchLabels:
+      app: role-service
+  template:
+    metadata:
+      labels:
+        csm: <NAME>
+        app: role-service
+        csmNamespace: <CSM_NAMESPACE>
+    spec:
+      serviceAccountName: role-service
+      containers:
+        - name: role-service
+          image: <AUTHORIZATION_ROLE_SERVICE_IMAGE>
+          imagePullPolicy: Always
+          ports:
+            - containerPort: 50051
+              name: grpc
+          env:
+            - name: SERVICE_MODE
+              value: "role"
+            - name: NAMESPACE
+              value: <NAMESPACE>
+          volumeMounts:
+            - name: grpc-tls
+              mountPath: /etc/csm-authorization/grpc-tls
+              readOnly: true
+            - name: config-volume
+              mountPath: /etc/karavi-authorization/config
+            - name: csm-config-params
+              mountPath: /etc/karavi-authorization/csm-config-params
+      volumes:
+        - name: grpc-tls
+          secret:
+            secretName: csm-grpc-tls
+        - name: config-volume
+          secret:
+            secretName: karavi-config-secret
+        - name: csm-config-params
+          configMap:
+            name: csm-config-params
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: role-service
+  namespace: <NAMESPACE>
+spec:
+  selector:
+    app: role-service
+  ports:
+    - port: 50051
+      targetPort: 50051
+      name: grpc
+---
+# Storage service
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: storage-service
+  namespace: <NAMESPACE>
+---
+kind: ClusterRole
+apiVersion: rbac.authorization.k8s.io/v1
+metadata:
+  name: csm-auth-storage-service
+rules:
+  - apiGroups: ["csm-authorization.storage.dell.com"]
+    resources: ["storages", "csmtenants", "csmroles"]
+    verbs: ["get", "list"]
+---
+kind: ClusterRoleBinding
+apiVersion: rbac.authorization.k8s.io/v1
+metadata:
+  name: storage-service
+subjects:
+  - kind: ServiceAccount
+    name: storage-service
+    namespace: <NAMESPACE>
+roleRef:
+  kind: ClusterRole
+  name: csm-auth-storage-service
+  apiGroup: rbac.authorization.k8s.io
+---
+kind: Role
+apiVersion: rbac.authorization.k8s.io/v1
+metadata:
+  name: csm-auth-storage-service
+  namespace: <NAMESPACE>
+rules:
+  - apiGroups: [""]
+    resources: ["events"]
+    verbs: ["create"]
+  - apiGroups: ["coordination.k8s.io"]
+    resources: ["leases"]
+    verbs: ["create", "update", "get", "list"]
+---
+kind: RoleBinding
+apiVersion: rbac.authorization.k8s.io/v1
+metadata:
+  name: storage-service
+  namespace: <NAMESPACE>
+subjects:
+  - kind: ServiceAccount
+    name: storage-service
+    namespace: <NAMESPACE>
+roleRef:
+  kind: Role
+  name: csm-auth-storage-service
+  apiGroup: rbac.authorization.k8s.io
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: storage-service-tokenreview-binding
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: system:auth-delegator
+subjects:
+  - kind: ServiceAccount
+    name: storage-service
+    namespace: <NAMESPACE>
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: storage-service
+  namespace: <NAMESPACE>
+spec:
+  selector:
+    app: storage-service
+  ports:
+    - port: 50051
+      targetPort: 50051
+      name: grpc
+    - port: 2112
+      targetPort: 2112
+      name: promhttp
+---
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata:
+  name: storage-service-selfsigned
+  namespace: <NAMESPACE>
+spec:
+  selfSigned: {}
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: storage-service-selfsigned
+  namespace: <NAMESPACE>
+spec:
+  secretName: storage-service-selfsigned-tls
+  duration: 2160h  # 90d
+  renewBefore: 360h  # 15d
+  subject:
+    organizations:
+      - dellemc
+  isCA: false
+  privateKey:
+    algorithm: RSA
+    encoding: PKCS1
+    size: 2048
+  usages:
+    - client auth
+  dnsNames:
+    - csm-authorization-storage-service
+  issuerRef:
+    name: storage-service-selfsigned
+    kind: Issuer
+    group: cert-manager.io
+---
+# Mutual TLS for the gRPC links between the authorization services
+# (proxy-server / authorization-controller -> storage-service, role-service, tenant-service).
+# A dedicated self-signed CA signs one certificate (server auth + client auth) that is
+# mounted by all of those workloads at /etc/csm-authorization/grpc-tls.
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata:
+  name: csm-grpc-selfsigned
+  namespace: <NAMESPACE>
+spec:
+  selfSigned: {}
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: csm-grpc-ca
+  namespace: <NAMESPACE>
+spec:
+  secretName: csm-grpc-ca
+  isCA: true
+  commonName: csm-authorization-grpc-ca
+  duration: 87600h  # 10y
+  renewBefore: 720h  # 30d
+  subject:
+    organizations:
+      - dellemc
+  privateKey:
+    algorithm: ECDSA
+    size: 256
+  issuerRef:
+    name: csm-grpc-selfsigned
+    kind: Issuer
+    group: cert-manager.io
+---
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata:
+  name: csm-grpc-ca
+  namespace: <NAMESPACE>
+spec:
+  ca:
+    secretName: csm-grpc-ca
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: csm-grpc-tls
+  namespace: <NAMESPACE>
+spec:
+  secretName: csm-grpc-tls
+  duration: 2160h  # 90d
+  renewBefore: 360h  # 15d
+  subject:
+    organizations:
+      - dellemc
+  isCA: false
+  privateKey:
+    algorithm: ECDSA
+    size: 256
+  usages:
+    - server auth
+    - client auth
+  dnsNames:
+    - storage-service
+    - storage-service.<NAMESPACE>
+    - storage-service.<NAMESPACE>.svc
+    - storage-service.<NAMESPACE>.svc.cluster.local
+    - role-service
+    - role-service.<NAMESPACE>
+    - role-service.<NAMESPACE>.svc
+    - role-service.<NAMESPACE>.svc.cluster.local
+    - tenant-service
+    - tenant-service.<NAMESPACE>
+    - tenant-service.<NAMESPACE>.svc
+    - tenant-service.<NAMESPACE>.svc.cluster.local
+  issuerRef:
+    name: csm-grpc-ca
+    kind: Issuer
+    group: cert-manager.io
+---
+# Restrict ingress to the storage-service gRPC port to the authorization workloads that call it.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: storage-service-restrict
+  namespace: <NAMESPACE>
+spec:
+  podSelector:
+    matchLabels:
+      app: storage-service
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app: proxy-server
+        - podSelector:
+            matchLabels:
+              app: authorization-controller
+      ports:
+        - protocol: TCP
+          port: 50051
+    # Allow in-namespace collectors, namespaces explicitly labeled for metrics,
+    # and the OpenShift monitoring namespaces.
+    - from:
+        - podSelector: {}
+        - namespaceSelector:
+            matchLabels:
+              metrics: enabled
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: openshift-monitoring
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: openshift-user-workload-monitoring
+      ports:
+        - protocol: TCP
+          port: 2112
+---
+# Controller
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: authorization-controller
+  namespace: <NAMESPACE>
+---
+kind: ClusterRole
+apiVersion: rbac.authorization.k8s.io/v1
+metadata:
+  name: csm-auth-authorization-controller
+rules:
+  - apiGroups: ["csm-authorization.storage.dell.com"]
+    resources: ["csmroles"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  - apiGroups: ["csm-authorization.storage.dell.com"]
+    resources: ["csmroles/status"]
+    verbs: ["get", "update", "patch"]
+  - apiGroups: ["csm-authorization.storage.dell.com"]
+    resources: ["csmroles/finalizers"]
+    verbs: ["update"]
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["csm-authorization.storage.dell.com"]
+    resources: ["csmtenants"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  - apiGroups: ["csm-authorization.storage.dell.com"]
+    resources: ["csmtenants/status"]
+    verbs: ["get", "update", "patch"]
+  - apiGroups: ["csm-authorization.storage.dell.com"]
+    resources: ["csmtenants/finalizers"]
+    verbs: ["update"]
+  - apiGroups: [""]
+    resources: ["events"]
+    verbs: ["create", "patch"]
+  - apiGroups: ["csm-authorization.storage.dell.com"]
+    resources: ["storages"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  - apiGroups: ["csm-authorization.storage.dell.com"]
+    resources: ["storages/status"]
+    verbs: ["get", "update", "patch"]
+  - apiGroups: ["csm-authorization.storage.dell.com"]
+    resources: ["storages/finalizers"]
+    verbs: ["update"]
+---
+kind: ClusterRoleBinding
+apiVersion: rbac.authorization.k8s.io/v1
+metadata:
+  name: authorization-controller
+subjects:
+  - kind: ServiceAccount
+    name: authorization-controller
+    namespace: <NAMESPACE>
+roleRef:
+  kind: ClusterRole
+  name: csm-auth-authorization-controller
+  apiGroup: rbac.authorization.k8s.io
+---
+kind: Role
+apiVersion: rbac.authorization.k8s.io/v1
+metadata:
+  name: authorization-controller
+  namespace: <NAMESPACE>
+rules:
+  - apiGroups: ["coordination.k8s.io"]
+    resources: ["leases"]
+    verbs: ["create", "update", "get", "list"]
+---
+kind: RoleBinding
+apiVersion: rbac.authorization.k8s.io/v1
+metadata:
+  name: authorization-controller
+  namespace: <NAMESPACE>
+subjects:
+  - kind: ServiceAccount
+    name: authorization-controller
+    namespace: <NAMESPACE>
+roleRef:
+  kind: Role
+  name: authorization-controller
+  apiGroup: rbac.authorization.k8s.io
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: authorization-controller
+  namespace: <NAMESPACE>
+  labels:
+    app: authorization-controller
+spec:
+  replicas: <AUTHORIZATION_CONTROLLER_REPLICAS>
+  selector:
+    matchLabels:
+      app: authorization-controller
+  template:
+    metadata:
+      labels:
+        csm: <NAME>
+        app: authorization-controller
+        csmNamespace: <CSM_NAMESPACE>
+    spec:
+      serviceAccountName: authorization-controller
+      containers:
+        - name: authorization-controller
+          image: <AUTHORIZATION_CONTROLLER_IMAGE>
+          imagePullPolicy: Always
+          args:
+            - "--authorization-namespace=<NAMESPACE>"
+            - "--health-probe-bind-address=:8081"
+            - "--leader-elect=<AUTHORIZATION_LEADER_ELECTION_ENABLED>"
+            - "--tenant-service-address=tenant-service.<NAMESPACE>.svc.cluster.local:50051"
+            - "--storage-service-address=storage-service.<NAMESPACE>.svc.cluster.local:50051"
+            - "--role-service-address=role-service.<NAMESPACE>.svc.cluster.local:50051"
+            - "--controller-reconcile-interval=<AUTHORIZATION_CONTROLLER_RECONCILE_INTERVAL>"
+          env:
+            - name: SERVICE_MODE
+              value: "controller"
+            - name: NAMESPACE
+              value: <NAMESPACE>
+          ports:
+            - containerPort: 50052
+              name: grpc
+          volumeMounts:
+            - name: grpc-tls
+              mountPath: /etc/csm-authorization/grpc-tls
+              readOnly: true
+            - name: config-volume
+              mountPath: /etc/karavi-authorization/config
+            - name: csm-config-params
+              mountPath: /etc/karavi-authorization/csm-config-params
+      volumes:
+        - name: grpc-tls
+          secret:
+            secretName: csm-grpc-tls
+        - name: config-volume
+          secret:
+            secretName: karavi-config-secret
+        - name: csm-config-params
+          configMap:
+            name: csm-config-params
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: authorization-controller
+  namespace: <NAMESPACE>
+spec:
+  selector:
+    app: authorization-controller
+  ports:
+    - port: 50052
+      targetPort: 50052
+      name: grpc
+---
+# Redis
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: redis
+  namespace: <NAMESPACE>
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: redis-tokenreview-binding
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: system:auth-delegator
+subjects:
+  - kind: ServiceAccount
+    name: redis
+    namespace: <NAMESPACE>
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: <AUTHORIZATION_REDIS_NAME>
+  namespace: <NAMESPACE>
+spec:
+  type:
+  clusterIP: None
+  selector:
+    app: <AUTHORIZATION_REDIS_NAME>
+  ports:
+    - protocol: TCP
+      port: 6379
+      targetPort: 6379
+      name: <AUTHORIZATION_REDIS_NAME>
+---
+# Sentinel
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: sentinel
+  namespace: <NAMESPACE>
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: sentinel-tokenreview-binding
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: system:auth-delegator
+subjects:
+  - kind: ServiceAccount
+    name: sentinel
+    namespace: <NAMESPACE>
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: <AUTHORIZATION_REDIS_SENTINEL>
+  namespace: <NAMESPACE>
+spec:
+  clusterIP: None
+  ports:
+    - port: 5000
+      targetPort: 5000
+      name: <AUTHORIZATION_REDIS_SENTINEL>
+  selector:
+    app: <AUTHORIZATION_REDIS_SENTINEL>
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: <AUTHORIZATION_REDIS_SENTINEL>-svc
+  namespace: <NAMESPACE>
+spec:
+  type: NodePort
+  ports:
+    - port: 5000
+      targetPort: 5000
+      name: <AUTHORIZATION_REDIS_SENTINEL>-svc
+  selector:
+    app: <AUTHORIZATION_REDIS_SENTINEL>
+---
+kind: ClusterRole
+apiVersion: rbac.authorization.k8s.io/v1
+metadata:
+  name: csm-auth-resource-reader
+rules:
+  - apiGroups: [""]
+    resources: ["secrets", "configmaps", "pods"]
+    verbs: ["get", "watch", "list", "patch", "create", "update", "delete"]
+  - apiGroups: ["coordination.k8s.io"]
+    resources: ["leases"]
+    resourceNames: ["ingress-controller-leader"]
+    verbs: ["get", "update"]
+---
+kind: ClusterRoleBinding
+apiVersion: rbac.authorization.k8s.io/v1
+metadata:
+  name: system:serviceaccounts:<NAMESPACE>
+subjects:
+  - kind: Group
+    name: system:serviceaccounts:<NAMESPACE>
+    namespace: <NAMESPACE>
+roleRef:
+  kind: ClusterRole
+  name: csm-auth-resource-reader
+  apiGroup: rbac.authorization.k8s.io
+---
+kind: ClusterRoleBinding
+apiVersion: rbac.authorization.k8s.io/v1
+metadata:
+  name: proxy-server
+subjects:
+  - kind: ServiceAccount
+    name: proxy-server
+    namespace: <NAMESPACE>
+roleRef:
+  kind: ClusterRole
+  name: csm-auth-proxy-server
+  apiGroup: rbac.authorization.k8s.io

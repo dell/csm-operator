@@ -429,6 +429,7 @@ metadata:
   name: <NAMESPACE>-nginx-gateway-fabric-proxy-config
   namespace: <NAMESPACE>
 spec:
+  ipFamily: <NGINX_IP_FAMILY>
   kubernetes:
     deployment:
       replicas: 1

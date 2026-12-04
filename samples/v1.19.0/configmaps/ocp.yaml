@@ -1,0 +1,103 @@
+#
+# Copyright © 2026 Dell Inc. or its subsidiaries. All Rights Reserved.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#      http://www.apache.org/licenses/LICENSE-2.0
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+#
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: csm-images
+  # Update the namespace below to point to the namespace where Dell CSM operator is installed before applying. dell-csm-operator is the default namespace where Dell CSM operator is typically installed.
+  namespace: dell-csm-operator
+data:
+  versions.yaml: |-
+    - version: v1.19.0
+      images:
+        # ===== PowerStore Images =====
+        # dell-csm-powerstore:v2.19.0
+        powerstore: registry.connect.redhat.com/dell-emc/dell-csm-powerstore@sha256:3ddd299fac661d04d4ac8f5dec6eb791ae010557ba562b66f1b2c238ed368814
+        # ===== PowerFlex Images =====
+        # dell-csm-powerflex:v2.19.0
+        powerflex: registry.connect.redhat.com/dell-emc/dell-csm-powerflex@sha256:f59325cd2298e5cda37782b0e29841e197ebac7ab8a42a20585e84aa7ba4be65
+        # sdc:5.2-2
+        sdc: quay.io/dell/storage/powerflex/sdc@sha256:1e37636d1c0077b7c1e005e1b377c22efd16707d92ea296ea22433ebd78142c1
+        # sdc:5.2-2
+        sdc-monitor: quay.io/dell/storage/powerflex/sdc@sha256:1e37636d1c0077b7c1e005e1b377c22efd16707d92ea296ea22433ebd78142c1
+        # ===== PowerScale Images =====
+        # dell-csm-powerscale:v2.19.0
+        isilon: registry.connect.redhat.com/dell-emc/dell-csm-powerscale@sha256:09d9cbf10b7094e1f829917023a1efbc583f7aee859c2bf63a5af0b2be8011f3
+        # ===== PowerMax Images =====
+        # dell-csm-powermax:v2.19.0
+        powermax: registry.connect.redhat.com/dell-emc/dell-csm-powermax@sha256:f27c4daf9270b64d8397399781a0e7e42d29ba27dca590370ba1982d9a0b8ee3
+        # dell-csm-powermax-reverseproxy:v2.18.0
+        csipowermax-reverseproxy: registry.connect.redhat.com/dell-emc/dell-csm-powermax-reverseproxy@sha256:3733b91fc30ddf60d563236a0bed2dd6cd152bd59099d06b1f627323cd2806b2
+        # ===== Unity Images =====
+        # dell-csm-unity:v2.19.0
+        unity: registry.connect.redhat.com/dell-emc/dell-csm-unity@sha256:39e6c806d6a416426a409e28c82f3c01ceea2ef708f0a3d5e730cba3e6dbb024
+        # ===== COSI Images =====
+        # dell-csm-cosi:v1.3.0
+        cosi: registry.connect.redhat.com/dell-emc/dell-csm-cosi@sha256:977cbf755f806599beacd0bee99a9cc4b0e377ea8d31593faa7a2090b56d5dc0
+        # ===== Common Images =====
+        #   -- CSI Sidecars --
+        # csi-provisioner:v6.4.1
+        provisioner: registry.k8s.io/sig-storage/csi-provisioner@sha256:9e76a2c599ffd7a66f08feeb62ddec61e3545eaa442f8f8f6a495569c0b06829
+        # csi-attacher:v4.13.1
+        attacher: registry.k8s.io/sig-storage/csi-attacher@sha256:b398d0f5a30202b5261412023b24057bc5a493d8b2b5dad25ebf5c89966e1559
+        # csi-node-driver-registrar:v2.18.1
+        registrar: registry.k8s.io/sig-storage/csi-node-driver-registrar@sha256:f847fb218cdf1d0f0fa79772ca6f46e11d25635eb49c06efb5dccd00b5245ef5
+        # csi-resizer:v2.3.1
+        resizer: registry.k8s.io/sig-storage/csi-resizer@sha256:d5b040c2f6ffb25127169feeb845aaf1fa3279e510d71fbebe386b5becc625cc
+        # csi-snapshotter:v8.7.1
+        snapshotter: registry.k8s.io/sig-storage/csi-snapshotter@sha256:b534b99edb61a5f95e297da8e2a133d36e27ad098e2f643393986e86f093d425
+        # dell-csm-metadata-retriever:v1.16.0
+        csi-metadata-retriever: registry.connect.redhat.com/dell-emc/dell-csm-metadata-retriever@sha256:8ec768de87161c3b008b75aaf9ae400674531dbf6b60abf33cd9841468c747e6
+        # csi-external-health-monitor-controller:v0.18.0
+        external-health-monitor: registry.k8s.io/sig-storage/csi-external-health-monitor-controller@sha256:430c1f2267152ce6e4547ebbad225a2b399d03e5894f2f39ba233a38e4750a47
+        # csi-addons:v0.15.1
+        csi-addons: quay.io/csiaddons/k8s-sidecar:v0.15.1
+        # objectstorage-provisioner-sidecar:release-0.2
+        objectstorage-provisioner-sidecar: gcr.io/k8s-staging-sig-storage/objectstorage-sidecar:release-0.2
+        #   -- Resiliency --
+        # dell-csm-podmon:v1.18.0
+        podmon: registry.connect.redhat.com/dell-emc/dell-csm-podmon@sha256:8d6c77b7faef1fe086caa1cb05b74e7c9a8414b5350d11487494930dd79332a2
+        #   -- Observability --
+        # dell-csm-metrics-powermax:v1.12.0
+        metrics-powermax: registry.connect.redhat.com/dell-emc/dell-csm-metrics-powermax@sha256:301579055819442c22c2a1f9047df381387da6cca9d0e22d2a3333433dde5adb
+        # dell-csm-metrics-powerstore:v1.17.0
+        metrics-powerstore: registry.connect.redhat.com/dell-emc/dell-csm-metrics-powerstore@sha256:e3acd581364ccfeb716748a073337d18b703946cca411a23f65345f27b43940f
+        # dell-csm-metrics-powerflex:v1.17.0
+        metrics-powerflex: registry.connect.redhat.com/dell-emc/dell-csm-metrics-powerflex@sha256:38f107d32781f3ad9c64a43ea865423fdbedf7b683e99a6c14c91f17e510b427
+        # dell-csm-metrics-powerscale:v1.14.0
+        metrics-powerscale: registry.connect.redhat.com/dell-emc/dell-csm-metrics-powerscale@sha256:7da9c128b1f17c57e90cb0897109f2bc11da1f87925a47223380d4368f9436e2
+        # opentelemetry-collector:0.166.0
+        otel-collector: ghcr.io/open-telemetry/opentelemetry-collector-releases/opentelemetry-collector@sha256:5dfb40297a8da893e4e9b6b98d3ddbdd9082f73611170d6381e355e08b235334
+        #   -- Replication --
+        # dell-csm-replicator:v1.17.0
+        dell-csi-replicator: registry.connect.redhat.com/dell-emc/dell-csm-replicator@sha256:7dc9bd24e7c364c5f7304a985b1adf88e7f4de9f04259d8c67e9a747cb535062
+        # dell-csm-replication-controller-manager:v1.17.0
+        dell-replication-controller-manager: registry.connect.redhat.com/dell-emc/dell-csm-replication-controller-manager@sha256:dd48c5563d762567a08caf9d6984d3eaa9fb679b8f96d45a5792a6ede3cc30f1
+        #   -- Authorization --
+        # dell-csm-authorization:v2.7.0
+        csm-authorization: registry.connect.redhat.com/dell-emc/dell-csm-authorization@sha256:77ae6584a7d563686cc5d163b9eefc980e695d3223e81f18c4cd3b5100873e1a
+        # opa
+        opa: docker.io/openpolicyagent/opa@sha256:2b1c4b231f6dfa6a2baea4af4109203b10cd4b65e836d72f03bfe5d8dfce7095
+        # kube-mgmt
+        opa-kube-mgmt: docker.io/openpolicyagent/kube-mgmt@sha256:758ff3fb4727732b1d780718f2b440397ec95162948c17b3679ac4ae08ce4b49
+        # redis:8.12.0-alpine
+        redis: docker.io/redis@sha256:5af80107c1eeecb484a2269b80a26d12bfa6521787da4663bd9f19f60a163483
+        # nginx-unprivileged:1.31.10
+        nginx-proxy: quay.io/nginx/nginx-unprivileged@sha256:7927738224266bab96cffa83e8dd1c97c9a31322195671c3654323dd240a8f77
+        # cert-manager-cainjector:v1.21.3
+        cert-manager-cainjector: quay.io/jetstack/cert-manager-cainjector@sha256:083d0e906f8eb44e255fe4ff817ae54e49f9ed82e22f1011bb4e9e4f4b8a641f
+        # cert-manager-controller:v1.21.3
+        cert-manager-controller: quay.io/jetstack/cert-manager-controller@sha256:9f4f96a33c7774cef24466fcd85031997531a03a8d117f151126baa8d1290dcc
+        # cert-manager-webhook:v1.21.3
+        cert-manager-webhook: quay.io/jetstack/cert-manager-webhook@sha256:055ac8e9de6a0ba6763794838fe38944acc650f68ebe1b01dd8be079e580f458

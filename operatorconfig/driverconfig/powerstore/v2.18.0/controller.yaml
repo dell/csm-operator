@@ -213,6 +213,7 @@ spec:
             - "--volume-name-prefix=csivol"
             - "--volume-name-uuid-length=10"
             - "--v=5"
+            - "--timeout=120s"
             - "--leader-election"
             - "--default-fstype=ext4"
             - "--extra-create-metadata"

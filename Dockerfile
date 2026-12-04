@@ -12,7 +12,6 @@
 
 ARG BASEIMAGE
 ARG GOIMAGE
-ARG VERSION="1.13.0"
 
 FROM $GOIMAGE as builder
 ARG VERSION
@@ -25,6 +24,7 @@ RUN make build-binary IMAGE_VERSION=$VERSION
 
 FROM $BASEIMAGE as final
 ARG VERSION
+ARG RELEASE
 ENV USER_UID=1001 \
     USER_NAME=dell-csm-operator
 WORKDIR /
@@ -35,7 +35,7 @@ LABEL vendor="Dell Technologies" \
     name="dell-csm-operator" \
     summary="Operator for installing Dell CSI Drivers and Dell CSM Modules" \
     description="Common Operator for installing various Dell CSI Drivers and Dell CSM Modules" \
-    release="1.18.3" \
+    release=$RELEASE \
     version=$VERSION \
     license="Dell CSM Operator Apache License"
 

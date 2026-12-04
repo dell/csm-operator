@@ -18,11 +18,13 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
-// getProxyServerScaffold returns proxy-server deployment for authorization v2
+// getProxyServerScaffold returns proxy-server deployment for authorization v2.
+// The opa and kube-mgmt sidecars are only added when both opaImage and opaKubeMgmtImage
+// are set; authorization v2.7.0 and later evaluate policies in-process and pass empty images.
 func getProxyServerScaffold(name, sentinelName, namespace, proxyImage, opaImage, opaKubeMgmtImage, configSecretName, redisSecretName, redisPasswordKey string, replicas int32, sentinelReplicas int) appsv1.Deployment {
 	volumes, volumeMounts := createConfigSecretVolumeAndVolumeMnts(configSecretName)
 
-	return appsv1.Deployment{
+	deployment := appsv1.Deployment{
 		TypeMeta: metav1.TypeMeta{
 			Kind:       "Deployment",
 			APIVersion: "apps/v1",
@@ -58,6 +60,13 @@ func getProxyServerScaffold(name, sentinelName, namespace, proxyImage, opaImage,
 							ImagePullPolicy: "Always",
 							Env: []corev1.EnvVar{
 								{
+									// SERVICE_MODE selects the service run by the
+									// consolidated csm-authorization image (v2.7.0+).
+									// It is ignored by older single-purpose images.
+									Name:  "SERVICE_MODE",
+									Value: "proxy",
+								},
+								{
 									Name:  "SENTINELS",
 									Value: buildSentinelList(sentinelReplicas, sentinelName, namespace),
 								},
@@ -87,41 +96,53 @@ func getProxyServerScaffold(name, sentinelName, namespace, proxyImage, opaImage,
 							},
 							VolumeMounts: volumeMounts,
 						},
-						{
-							Name:            "opa",
-							Image:           opaImage,
-							ImagePullPolicy: "Always",
-							Args: []string{
-								"run",
-								"--ignore=.",
-								"--server",
-								"--log-level=debug",
-							},
-							Ports: []corev1.ContainerPort{
-								{
-									Name:          "http",
-									ContainerPort: 8181,
-								},
-							},
-						},
-						{
-							Name:            "kube-mgmt",
-							Image:           opaKubeMgmtImage,
-							ImagePullPolicy: "Always",
-							Env: []corev1.EnvVar{
-								{
-									Name:  "NAMESPACE",
-									Value: namespace,
-								},
-							},
-							Args: []string{
-								fmt.Sprintf("--namespaces=%s", namespace),
-								"--enable-data",
-							},
-						},
 					},
 					Volumes: volumes,
 				},
+			},
+		},
+	}
+
+	if opaImage != "" && opaKubeMgmtImage != "" {
+		deployment.Spec.Template.Spec.Containers = append(deployment.Spec.Template.Spec.Containers, getOpaSidecars(namespace, opaImage, opaKubeMgmtImage)...)
+	}
+
+	return deployment
+}
+
+// getOpaSidecars returns the opa and kube-mgmt sidecar containers used by authorization versions before v2.7.0.
+func getOpaSidecars(namespace, opaImage, opaKubeMgmtImage string) []corev1.Container {
+	return []corev1.Container{
+		{
+			Name:            "opa",
+			Image:           opaImage,
+			ImagePullPolicy: "Always",
+			Args: []string{
+				"run",
+				"--ignore=.",
+				"--server",
+				"--log-level=debug",
+			},
+			Ports: []corev1.ContainerPort{
+				{
+					Name:          "http",
+					ContainerPort: 8181,
+				},
+			},
+		},
+		{
+			Name:            "kube-mgmt",
+			Image:           opaKubeMgmtImage,
+			ImagePullPolicy: "Always",
+			Env: []corev1.EnvVar{
+				{
+					Name:  "NAMESPACE",
+					Value: namespace,
+				},
+			},
+			Args: []string{
+				fmt.Sprintf("--namespaces=%s", namespace),
+				"--enable-data",
 			},
 		},
 	}
@@ -173,6 +194,13 @@ func getStorageServiceScaffold(name string, namespace string, image string, repl
 								},
 							},
 							Env: []corev1.EnvVar{
+								{
+									// SERVICE_MODE selects the service run by the
+									// consolidated csm-authorization image (v2.7.0+).
+									// It is ignored by older single-purpose images.
+									Name:  "SERVICE_MODE",
+									Value: "storage",
+								},
 								{
 									Name:  "NAMESPACE",
 									Value: namespace,
@@ -227,6 +255,13 @@ func getTenantServiceScaffold(name, namespace, sentinelName, image, configSecret
 							Image:           image,
 							ImagePullPolicy: "Always",
 							Env: []corev1.EnvVar{
+								{
+									// SERVICE_MODE selects the service run by the
+									// consolidated csm-authorization image (v2.7.0+).
+									// It is ignored by older single-purpose images.
+									Name:  "SERVICE_MODE",
+									Value: "tenant",
+								},
 								{
 									Name:  "SENTINELS",
 									Value: buildSentinelList(sentinelReplicas, sentinelName, namespace),

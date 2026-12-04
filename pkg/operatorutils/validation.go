@@ -106,8 +106,20 @@ func ValidateKubernetesNamespace(namespace string) error {
 	return nil
 }
 
+// imageReferenceRegex is the set of characters a container image reference may contain:
+// alphanumerics plus '.', '_', '-', '/', ':', '@' and '+' (build metadata in tags).
+// Anything else, notably whitespace, newlines, quotes, '%', '#', '{' and '$', can never
+// appear in a real image reference and is what a YAML-injection payload is made of.
+var imageReferenceRegex = regexp.MustCompile(`^[a-zA-Z0-9._\-/:@+]+$`)
+
 // ValidateImageString validates container image references for YAML substitution safety.
 // Allows standard Docker image reference characters plus ':', '/', and '@' for digests.
+//
+// It is the syntactic gate for every image reference that reaches a manifest template: the
+// operator substitutes image strings into YAML text, so a reference that is accepted by the
+// registry allowlist but contains a newline could otherwise add arbitrary keys to the rendered
+// object. It is applied to the raw value, never to a trimmed or normalized copy, because the
+// raw value is what gets substituted.
 func ValidateImageString(image, fieldName string) error {
 	if image == "" {
 		return fmt.Errorf("%s cannot be empty", fieldName)
@@ -119,11 +131,15 @@ func ValidateImageString(image, fieldName string) error {
 	}
 
 	// Image format: [REGISTRY/]NAME[:TAG|@DIGEST]
-	// Allow: alphanumeric, dots, hyphens, underscores, slashes, colons, @, + (for build metadata)
 	// Example: registry.io/myimage:v1.0.0+build.123@sha256:abc...
-	imageRegex := regexp.MustCompile(`^[a-zA-Z0-9._\-/:@+]+$`)
-	if !imageRegex.MatchString(image) {
+	if !imageReferenceRegex.MatchString(image) {
 		return fmt.Errorf("%s contains invalid characters for container image reference", fieldName)
+	}
+
+	// A URL scheme or an empty path segment is not part of an image reference (the allowlist
+	// normalization strips "http(s)://", which would otherwise hide it from the allowlist check).
+	if strings.Contains(image, "//") {
+		return fmt.Errorf("%s must not contain a URL scheme or an empty path segment", fieldName)
 	}
 
 	return nil

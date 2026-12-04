@@ -1,4 +1,4 @@
-//  Copyright © 2025 Dell Inc. or its subsidiaries. All Rights Reserved.
+//  Copyright © 2025-2026 Dell Inc. or its subsidiaries. All Rights Reserved.
 //
 //  Licensed under the Apache License, Version 2.0 (the "License");
 //  you may not use this file except in compliance with the License.
@@ -28,12 +28,16 @@ import (
 	"github.com/go-logr/logr"
 	"github.com/stretchr/testify/assert"
 	"go.uber.org/zap"
+	"go.uber.org/zap/zapcore"
+	"go.uber.org/zap/zaptest/observer"
+	admissionv1 "k8s.io/api/admissionregistration/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	k8sruntime "k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/version"
 	"k8s.io/client-go/kubernetes"
+	k8sfake "k8s.io/client-go/kubernetes/fake"
 	"k8s.io/client-go/rest"
-	"k8s.io/client-go/tools/events"
 	"k8s.io/client-go/tools/record"
 	"k8s.io/client-go/util/workqueue"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -46,6 +50,7 @@ import (
 	crzap "sigs.k8s.io/controller-runtime/pkg/log/zap"
 	"sigs.k8s.io/controller-runtime/pkg/manager"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
+	crrecorder "sigs.k8s.io/controller-runtime/pkg/recorder"
 	"sigs.k8s.io/controller-runtime/pkg/webhook"
 	"sigs.k8s.io/controller-runtime/pkg/webhook/conversion"
 	"sigs.k8s.io/yaml"
@@ -1173,7 +1178,7 @@ func (m *mockCluster) GetEventRecorderFor(_ string) record.EventRecorder {
 	return nil
 }
 
-func (m *mockCluster) GetEventRecorder(_ string) events.EventRecorder {
+func (m *mockCluster) GetEventRecorder(_ string) crrecorder.EventRecorder {
 	return nil
 }
 
@@ -1223,6 +1228,62 @@ func TestGetK8sMaximumSupportedVersion(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			result := getK8sMaximumSupportedVersion()
 			assert.Equal(t, tt.expected, result)
+		})
+	}
+}
+
+func denyBinding(policyName string) *admissionv1.ValidatingAdmissionPolicyBinding {
+	return &admissionv1.ValidatingAdmissionPolicyBinding{
+		ObjectMeta: metav1.ObjectMeta{Name: policyName + "-binding"},
+		Spec: admissionv1.ValidatingAdmissionPolicyBindingSpec{
+			PolicyName:        policyName,
+			ValidationActions: []admissionv1.ValidationAction{admissionv1.Deny},
+		},
+	}
+}
+
+func TestCheckAuthzBoundaryPolicyAtStartup(t *testing.T) {
+	policy := func(expression string) *admissionv1.ValidatingAdmissionPolicy {
+		return &admissionv1.ValidatingAdmissionPolicy{
+			ObjectMeta: metav1.ObjectMeta{Name: operatorutils.AuthzBoundaryPolicyName},
+			Spec: admissionv1.ValidatingAdmissionPolicySpec{
+				MatchConditions: []admissionv1.MatchCondition{
+					{Name: operatorutils.AuthzBoundaryExclusionConditionName, Expression: expression},
+				},
+			},
+		}
+	}
+	const defaultExclusion = "request.userInfo.username != 'system:serviceaccount:dell-csm-operator:dell-csm-operator-manager-service-account'"
+
+	tests := []struct {
+		name      string
+		client    kubernetes.Interface
+		namespace string
+		wantLevel zapcore.Level
+		wantMsg   string
+		openShift bool
+	}{
+		{"policy missing warns", k8sfake.NewSimpleClientset(), "dell-csm-operator", zapcore.WarnLevel, "NOT installed", false},
+		{"exclusion for another namespace warns", k8sfake.NewSimpleClientset(policy(defaultExclusion), denyBinding(operatorutils.AuthzBoundaryPolicyName)), "openshift-operators", zapcore.WarnLevel, "does not exclude a ServiceAccount in the operator namespace", false},
+		{"policy without exclusion condition warns", k8sfake.NewSimpleClientset(&admissionv1.ValidatingAdmissionPolicy{ObjectMeta: metav1.ObjectMeta{Name: operatorutils.AuthzBoundaryPolicyName}}, denyBinding(operatorutils.AuthzBoundaryPolicyName)), "dell-csm-operator", zapcore.WarnLevel, "does not exclude a ServiceAccount in the operator namespace", false},
+		{"matching exclusion is informational", k8sfake.NewSimpleClientset(policy(defaultExclusion), denyBinding(operatorutils.AuthzBoundaryPolicyName)), "dell-csm-operator", zapcore.InfoLevel, "is present", false},
+		{"policy without a binding warns that it is not enforced", k8sfake.NewSimpleClientset(policy(defaultExclusion)), "dell-csm-operator", zapcore.WarnLevel, "NOT enforced", false},
+		{"openshift overlay policy without a binding warns", k8sfake.NewSimpleClientset(policy(defaultExclusion), denyBinding(operatorutils.AuthzBoundaryPolicyName), &admissionv1.ValidatingAdmissionPolicy{ObjectMeta: metav1.ObjectMeta{Name: operatorutils.AuthzBoundaryOCPPolicyName}}), "dell-csm-operator", zapcore.WarnLevel, "NOT enforced", true},
+		{"unverifiable policy is informational", nil, "dell-csm-operator", zapcore.InfoLevel, "could not verify", false},
+		{"openshift without overlay policy warns", k8sfake.NewSimpleClientset(policy(defaultExclusion), denyBinding(operatorutils.AuthzBoundaryPolicyName)), "dell-csm-operator", zapcore.WarnLevel, "OpenShift authorization-boundary", true},
+		{"openshift with both policies is informational", k8sfake.NewSimpleClientset(policy(defaultExclusion), denyBinding(operatorutils.AuthzBoundaryPolicyName), &admissionv1.ValidatingAdmissionPolicy{ObjectMeta: metav1.ObjectMeta{Name: operatorutils.AuthzBoundaryOCPPolicyName}}, denyBinding(operatorutils.AuthzBoundaryOCPPolicyName)), "dell-csm-operator", zapcore.InfoLevel, "is present", true},
+		{"overlay policy is not required off openshift", k8sfake.NewSimpleClientset(policy(defaultExclusion), denyBinding(operatorutils.AuthzBoundaryPolicyName)), "dell-csm-operator", zapcore.InfoLevel, "is present", false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			core, logs := observer.New(zapcore.InfoLevel)
+			checkAuthzBoundaryPolicyAtStartup(context.Background(), zap.New(core).Sugar(), tt.client, tt.namespace, tt.openShift)
+
+			entries := logs.All()
+			if assert.Len(t, entries, 1) {
+				assert.Equal(t, tt.wantLevel, entries[0].Level)
+				assert.Contains(t, entries[0].Message, tt.wantMsg)
+			}
 		})
 	}
 }

@@ -352,7 +352,7 @@ func TestReplicationPreCheck(t *testing.T) {
 
 			tmpCR := customResource
 			replica := tmpCR.Spec.Modules[0]
-			replica.ConfigVersion = "v1.14.0"
+			replica.ConfigVersion = oldestModuleConfigVersion("replication")
 
 			cluster1ConfigSecret := getSecret(operatorutils.ReplicationControllerNameSpace, "test-target-cluster-1")
 			cluster2ConfigSecret := getSecret(operatorutils.ReplicationControllerNameSpace, "test-target-cluster-2")
@@ -542,7 +542,7 @@ func TestReplicationManagerController(t *testing.T) {
 			}
 			tmpCR := customResource
 			// Use a supported version so ResolveVersionFromConfigMap succeeds
-			tmpCR.Spec.Version = "v1.16.0"
+			tmpCR.Spec.Version = shared.CSMVersion
 
 			// Pre-create the replication ConfigMap in the fake client using real operatorconfig
 			sourceClient := ctrlClientFake.NewClientBuilder().WithObjects().Build()
@@ -849,7 +849,7 @@ func TestGetReplicaController_UsesMatchedManagerImage_And_InitImageFromComponent
 
 	// Provide matched VersionSpec with image for the manager; non-empty Version triggers the branch
 	matched := operatorutils.VersionSpec{
-		Version: "v1.16.0", // any non-empty is fine; choose a known supported version
+		Version: shared.CSMVersion, // any non-empty is fine; choose a known supported version
 		Images: map[string]string{
 			operatorutils.ReplicationControllerManager: "test/replication-manager:2.3.4",
 		},
@@ -976,7 +976,7 @@ func TestGetReplicaApplyCR_SyntheticComponentImageOverride(t *testing.T) {
 
 	// Matched VersionSpec with image for the replication sidecar
 	matched := operatorutils.VersionSpec{
-		Version: "v1.16.0", // any non-empty version is fine here
+		Version: shared.CSMVersion, // any non-empty version is fine here
 		Images: map[string]string{
 			operatorutils.ReplicationSideCarName: "registry.example/replication-sidecar:override",
 		},
@@ -1023,7 +1023,7 @@ func TestGetReplicaController_SyntheticManagerImageOverride(t *testing.T) {
 
 	// Provide matched VersionSpec with image for the manager; non-empty Version triggers the override path in GetFinalImage
 	matched := operatorutils.VersionSpec{
-		Version: "v1.16.0", // any non-empty version should be fine
+		Version: shared.CSMVersion, // any non-empty version should be fine
 		Images: map[string]string{
 			operatorutils.ReplicationControllerManager: "registry.example/replication-manager:override",
 		},

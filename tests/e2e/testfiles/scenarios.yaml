@@ -394,7 +394,8 @@
     - "mtls"
   steps:
     - "Given an environment with k8s or openshift, and CSM operator installed"
-    - "Create Secret with template [testfiles/powerscale-templates/powerscale-secret-template.yaml] name [isilon-creds] in namespace [${E2E_NS_POWERSCALE}] for [powerscale]"
+    - "Create Secret with template [testfiles/powerscale-templates/powerscale-secret-template.yaml]
+      name [isilon-creds] in namespace [${E2E_NS_POWERSCALE}] for [powerscale]"
     - "Apply custom resource [1]"
     - "Validate custom resource [1]"
     - "Validate [powerscale] driver from CR [1] is installed"
@@ -654,6 +655,34 @@
     - "Delete custom resource [1]"
     - "Validate [powerflex] driver from CR [1] is not installed"
 
+- scenario: "Reject PowerFlex host-root NVMe CLI path"
+  paths:
+    - "testfiles/storage_csm_powerflex.yaml"
+  tags:
+    - "powerflex"
+    - "sanity"
+    - "nvme-cli-path"
+  steps:
+    - "Given an environment with k8s or openshift, and CSM operator installed"
+    - "Create StorageClass with template [testfiles/powerflex-templates/powerflex-storageclass-template.yaml]
+      for [powerflex]"
+    - "Create Secret with template [testfiles/powerflex-templates/powerflex-secret-template.yaml]
+      name [vxflexos-config] in namespace [${E2E_NS_POWERFLEX}] for [powerflex]"
+    - "If POWERFLEX_SDC_SFTP_REPO_ENABLED: Configure Powerflex SFTP from template
+      [testfiles/powerflex-templates/powerflex-sftp-secret-private.crt] private-secret
+      [sdcsftprepo-private-secret] public-secret [sdcsftprepo-public-secret] in namespace
+      [${E2E_NS_POWERFLEX}] for [powerflex] CR [1]"
+    - "Set operator failure grace period to [1m]"
+    - "Set [node] env [X_CSI_NVME_CLI_PATH] to [/nvme] in resource [1]"
+    - "Apply custom resource [1]"
+    - "Validate custom resource [1] is failed"
+    - "Validate event containing [X_CSI_NVME_CLI_PATH \"/nvme\" is not supported] on CR [1]"
+    # cleanup
+    - "Set operator failure grace period to [10m]"
+    - "Enable forceRemoveDriver on CR [1]"
+    - "Delete custom resource [1]"
+    - "Validate [powerflex] driver from CR [1] is not installed"
+
 - scenario: "Install PowerFlex Driver with Metrics"
   paths:
     - "testfiles/storage_csm_powerflex_metrics.yaml"
@@ -670,7 +699,8 @@
     - "Validate custom resource [1]"
     - "Validate [powerflex] driver from CR [1] is installed"
     # Validate PrometheusRule is created (prometheusRule.enabled: true in sample)
-    - "Validate [powerflex] driver metrics PrometheusRule is created for resource [1]"
+    - "Validate [powerflex] driver metrics PrometheusRule is created for resource
+      [1]"
     - "Run custom test"
     # cleanup
     - "Enable forceRemoveDriver on CR [1]"
@@ -690,18 +720,22 @@
     - "metrics"
   steps:
     - "Given an environment with k8s or openshift, and CSM operator installed"
-    - "Create StorageClass with template [testfiles/powerflex-templates/powerflex-storageclass-template.yaml] for [powerflex]"
-    - "Create Secret with template [testfiles/powerflex-templates/powerflex-secret-template.yaml] name [vxflexos-config] in namespace [${E2E_NS_POWERFLEX}] for [powerflex]"
+    - "Create StorageClass with template [testfiles/powerflex-templates/powerflex-storageclass-template.yaml]
+      for [powerflex]"
+    - "Create Secret with template [testfiles/powerflex-templates/powerflex-secret-template.yaml]
+      name [vxflexos-config] in namespace [${E2E_NS_POWERFLEX}] for [powerflex]"
     - "Apply custom resource [1]"
     # metrics.enabled: true and prometheusRule.enabled: true in sample; operator creates the rule on first reconciliation
     # (PrometheusRule lifecycle does not require node pods to be Running)
-    - "Validate [powerflex] driver metrics PrometheusRule is created for resource [1]"
+    - "Validate [powerflex] driver metrics PrometheusRule is created for resource
+      [1]"
     # Disable PrometheusRule while keeping metrics enabled; rule must be deleted
     - "Disable [prometheusRule] in CR [1]"
     - "Validate [powerflex] driver metrics PrometheusRule is absent for resource [1]"
     # Re-enable PrometheusRule; operator must recreate the rule
     - "Enable [prometheusRule] in CR [1]"
-    - "Validate [powerflex] driver metrics PrometheusRule is created for resource [1]"
+    - "Validate [powerflex] driver metrics PrometheusRule is created for resource
+      [1]"
     # Disable metrics entirely; operator must delete the PrometheusRule even though prometheusRule.enabled is true
     - "Disable [metrics] in CR [1]"
     - "Validate [powerflex] driver metrics PrometheusRule is absent for resource [1]"
@@ -1702,26 +1736,26 @@
     - "metrics"
     - "observability-metrics"
   steps:
-    - 'Given an environment with k8s or openshift, and CSM operator installed'
-    - 'Create StorageClass with template [testfiles/powerflex-templates/powerflex-storageclass-template.yaml]
-      for [powerflex]'
-    - 'Create Secret with template [testfiles/powerflex-templates/powerflex-secret-template.yaml]
-      name [vxflexos-config] in namespace [${E2E_NS_POWERFLEX}] for [powerflex]'
-    - 'If POWERFLEX_SDC_SFTP_REPO_ENABLED: Configure Powerflex SFTP from template
+    - "Given an environment with k8s or openshift, and CSM operator installed"
+    - "Create StorageClass with template [testfiles/powerflex-templates/powerflex-storageclass-template.yaml]
+      for [powerflex]"
+    - "Create Secret with template [testfiles/powerflex-templates/powerflex-secret-template.yaml]
+      name [vxflexos-config] in namespace [${E2E_NS_POWERFLEX}] for [powerflex]"
+    - "If POWERFLEX_SDC_SFTP_REPO_ENABLED: Configure Powerflex SFTP from template
       [testfiles/powerflex-templates/powerflex-sftp-secret-private.crt] private-secret
       [sdcsftprepo-private-secret] public-secret [sdcsftprepo-public-secret] in namespace
-      [${E2E_NS_POWERFLEX}] for [powerflex] CR [1]'
-    - 'Apply custom resource [1]'
-    - 'Validate custom resource [1]'
-    - 'Validate [powerflex] driver from CR [1] is installed'
-    - 'Validate [observability] module from CR [1] is installed'
-    - 'Validate [karavi-metrics-powerflex] Service is created for resource [1]'
-    - 'Validate [karavi-metrics-powerflex-obs-monitor] ServiceMonitor is created for
-      resource [1]'
-    - 'Validate [karavi-metrics-powerflex] port is exposed in karavi-metrics-powerflex
-      container for resource [1]'
-    - 'Validate [karavi-metrics-powerflex] ConfigMap reflects CR configuration for
-      resource [1]'
+      [${E2E_NS_POWERFLEX}] for [powerflex] CR [1]"
+    - "Apply custom resource [1]"
+    - "Validate custom resource [1]"
+    - "Validate [powerflex] driver from CR [1] is installed"
+    - "Validate [observability] module from CR [1] is installed"
+    - "Validate [karavi-metrics-powerflex] Service is created for resource [1]"
+    - "Validate [karavi-metrics-powerflex-obs-monitor] ServiceMonitor is created for
+      resource [1]"
+    - "Validate [karavi-metrics-powerflex] port is exposed in karavi-metrics-powerflex
+      container for resource [1]"
+    - "Validate [karavi-metrics-powerflex] ConfigMap reflects CR configuration for
+      resource [1]"
     # cleanup
     - "Enable forceRemoveDriver on CR [1]"
     - "Delete custom resource [1]"
@@ -1737,31 +1771,31 @@
     - "tls"
     - "observability-metrics"
   steps:
-    - 'Given an environment with k8s or openshift, and CSM operator installed'
-    - 'Create StorageClass with template [testfiles/powerflex-templates/powerflex-storageclass-template.yaml]
-      for [powerflex]'
-    - 'Create Secret with template [testfiles/powerflex-templates/powerflex-secret-template.yaml]
-      name [vxflexos-config] in namespace [${E2E_NS_POWERFLEX}] for [powerflex]'
-    - 'If POWERFLEX_SDC_SFTP_REPO_ENABLED: Configure Powerflex SFTP from template
+    - "Given an environment with k8s or openshift, and CSM operator installed"
+    - "Create StorageClass with template [testfiles/powerflex-templates/powerflex-storageclass-template.yaml]
+      for [powerflex]"
+    - "Create Secret with template [testfiles/powerflex-templates/powerflex-secret-template.yaml]
+      name [vxflexos-config] in namespace [${E2E_NS_POWERFLEX}] for [powerflex]"
+    - "If POWERFLEX_SDC_SFTP_REPO_ENABLED: Configure Powerflex SFTP from template
       [testfiles/powerflex-templates/powerflex-sftp-secret-private.crt] private-secret
       [sdcsftprepo-private-secret] public-secret [sdcsftprepo-public-secret] in namespace
-      [${E2E_NS_POWERFLEX}] for [powerflex] CR [1]'
-    - 'Set up PowerFlex observability metrics TLS secret namespace [${E2E_NS_POWERFLEX}]'
-    - 'Apply custom resource [1]'
-    - 'Validate custom resource [1]'
-    - 'Validate [powerflex] driver from CR [1] is installed'
-    - 'Validate [observability] module from CR [1] is installed'
-    - 'Validate [karavi-metrics-powerflex] Service is created for resource [1]'
-    - 'Validate [karavi-metrics-powerflex-obs-monitor] ServiceMonitor is created for
-      resource [1]'
-    - 'Validate [karavi-metrics-powerflex] port is exposed in karavi-metrics-powerflex
-      container for resource [1]'
-    - 'Validate [karavi-metrics-powerflex] TLS volume is mounted in karavi-metrics-powerflex
-      container for resource [1]'
-    - 'Validate [karavi-metrics-powerflex-obs-monitor] ServiceMonitor uses HTTPS for
-      resource [1]'
-    - 'Validate [karavi-metrics-powerflex] ConfigMap reflects CR configuration for
-      resource [1]'
+      [${E2E_NS_POWERFLEX}] for [powerflex] CR [1]"
+    - "Set up PowerFlex observability metrics TLS secret namespace [${E2E_NS_POWERFLEX}]"
+    - "Apply custom resource [1]"
+    - "Validate custom resource [1]"
+    - "Validate [powerflex] driver from CR [1] is installed"
+    - "Validate [observability] module from CR [1] is installed"
+    - "Validate [karavi-metrics-powerflex] Service is created for resource [1]"
+    - "Validate [karavi-metrics-powerflex-obs-monitor] ServiceMonitor is created for
+      resource [1]"
+    - "Validate [karavi-metrics-powerflex] port is exposed in karavi-metrics-powerflex
+      container for resource [1]"
+    - "Validate [karavi-metrics-powerflex] TLS volume is mounted in karavi-metrics-powerflex
+      container for resource [1]"
+    - "Validate [karavi-metrics-powerflex-obs-monitor] ServiceMonitor uses HTTPS for
+      resource [1]"
+    - "Validate [karavi-metrics-powerflex] ConfigMap reflects CR configuration for
+      resource [1]"
     # cleanup
     - "Enable forceRemoveDriver on CR [1]"
     - "Delete custom resource [1]"
@@ -2201,7 +2235,8 @@
   steps:
     - "Given an environment with k8s or openshift, and CSM operator installed"
     - "Set up PowerScale Observability TLS secret namespace [${E2E_NS_POWERSCALE}]"
-    - "Create Secret with template [testfiles/powerscale-templates/powerscale-secret-template.yaml] name [isilon-creds] in namespace [${E2E_NS_POWERSCALE}] for [powerscale]"
+    - "Create Secret with template [testfiles/powerscale-templates/powerscale-secret-template.yaml]
+      name [isilon-creds] in namespace [${E2E_NS_POWERSCALE}] for [powerscale]"
     - "Apply custom resource [1]"
     - "Validate custom resource [1]"
     - "Validate [powerscale] driver from CR [1] is installed"
@@ -2230,7 +2265,8 @@
   steps:
     - "Given an environment with k8s or openshift, and CSM operator installed"
     - "Set up PowerScale Observability TLS secret namespace [${E2E_NS_POWERSCALE}]"
-    - "Create Secret with template [testfiles/powerscale-templates/powerscale-secret-template.yaml] name [isilon-creds] in namespace [${E2E_NS_POWERSCALE}] for [powerscale]"
+    - "Create Secret with template [testfiles/powerscale-templates/powerscale-secret-template.yaml]
+      name [isilon-creds] in namespace [${E2E_NS_POWERSCALE}] for [powerscale]"
     - "Apply custom resource [1]"
     - "Validate custom resource [1]"
     - "Validate [powerscale] driver from CR [1] is installed"
@@ -2874,6 +2910,142 @@
     - "Delete custom resource [1]"
     - "Validate [powerstore] driver from CR [1] is not installed"
 
+# ---------------------------------------------------------------------------
+# BR-88942: PowerStore Multi-AZ with Single StorageClass — Operator E2E
+#
+# These scenarios validate that the CSM Operator correctly wires the two new
+# Multi-AZ env vars (DEP-A: X_CSI_CAPACITY_POLL_INTERVAL to controller only;
+# DEP-B: X_CSI_POWERSTORE_ZONE_TOPOLOGY_KEY to both controller and node) and
+# the GAP-001 POD_NAME downward-API injection, which is required for
+# Kubernetes Warning events (CG-CERT) emitted by the driver.
+#
+# No second PowerStore array is required — these tests validate operator-layer
+# wiring only and do not perform volume provisioning.
+# ---------------------------------------------------------------------------
+
+# S1 — Default zone topology key + default capacity-poll interval
+# Validates: DEP-A (capacity poll, controller only), DEP-B (zone key, both
+# pods), GAP-001 (POD_NAME downward API in both pods).
+- scenario: "Install PowerStore Driver (Multi-AZ Default Zone Config)"
+  paths:
+    - "testfiles/storage_csm_powerstore_multiaz.yaml"
+  tags:
+    - "powerstore"
+    - "powerstore-multiaz"
+  steps:
+    - "Given an environment with k8s or openshift, and CSM operator installed"
+    - "Create Secret with template [testfiles/powerstore-templates/powerstore-secret-template.yaml]
+      name [powerstore-config] in namespace [${E2E_NS_POWERSTORE}] for [powerstore]"
+    - "Apply custom resource [1]"
+    - "Validate custom resource [1]"
+    - "Validate [powerstore] driver from CR [1] is installed"
+    # DEP-B: zone topology key must appear in both controller and node pods
+    - "Validate [controller] [driver] env [X_CSI_POWERSTORE_ZONE_TOPOLOGY_KEY]
+      is [topology.kubernetes.io/zone] in driver for resource [1]"
+    - "Validate [node] [driver] env [X_CSI_POWERSTORE_ZONE_TOPOLOGY_KEY]
+      is [topology.kubernetes.io/zone] in driver for resource [1]"
+    # DEP-A: capacity-poll interval must appear in controller pod only
+    - "Validate [controller] [driver] env [X_CSI_CAPACITY_POLL_INTERVAL]
+      is [5m] in driver for resource [1]"
+    # GAP-001: POD_NAME must be present (downward API, any value accepted)
+    - "Validate [controller] [driver] env [POD_NAME] is [] in driver for resource [1]"
+    - "Validate [node] [driver] env [POD_NAME] is [] in driver for resource [1]"
+    # Comprehensive CSV validation + scope isolation check
+    - "Run [check_parameters.sh]"
+    - "Run [validate_pstore_multiaz.sh]"
+    # cleanup
+    - "Enable forceRemoveDriver on CR [1]"
+    - "Delete custom resource [1]"
+    - "Validate [powerstore] driver from CR [1] is not installed"
+  customTest:
+    - name: check_parameters.sh
+      run:
+        - /bin/bash check_parameters.sh testfiles/powerstore_multiaz_values.csv
+          ${E2E_NS_POWERSTORE} powerstore
+    - name: validate_pstore_multiaz.sh
+      run:
+        - /bin/bash validate_pstore_multiaz.sh ${E2E_NS_POWERSTORE}
+
+# S2 — Custom zone topology key + custom capacity-poll interval
+# Validates: DEP-A and DEP-B with user-supplied non-default values to confirm
+# the operator does not silently revert them to defaults.
+- scenario: "Install PowerStore Driver (Multi-AZ Custom Zone Config)"
+  paths:
+    - "testfiles/storage_csm_powerstore_multiaz_custom.yaml"
+  tags:
+    - "powerstore"
+    - "powerstore-multiaz"
+  steps:
+    - "Given an environment with k8s or openshift, and CSM operator installed"
+    - "Create Secret with template [testfiles/powerstore-templates/powerstore-secret-template.yaml]
+      name [powerstore-config] in namespace [${E2E_NS_POWERSTORE}] for [powerstore]"
+    - "Apply custom resource [1]"
+    - "Validate custom resource [1]"
+    - "Validate [powerstore] driver from CR [1] is installed"
+    # DEP-B: custom zone key must propagate verbatim (not overridden by default)
+    - "Validate [controller] [driver] env [X_CSI_POWERSTORE_ZONE_TOPOLOGY_KEY]
+      is [topology.example.com/zone] in driver for resource [1]"
+    - "Validate [node] [driver] env [X_CSI_POWERSTORE_ZONE_TOPOLOGY_KEY]
+      is [topology.example.com/zone] in driver for resource [1]"
+    # DEP-A: custom poll interval must propagate verbatim
+    - "Validate [controller] [driver] env [X_CSI_CAPACITY_POLL_INTERVAL]
+      is [2m] in driver for resource [1]"
+    # GAP-001: POD_NAME must be present in both pods regardless of zone config
+    - "Validate [controller] [driver] env [POD_NAME] is [] in driver for resource [1]"
+    - "Validate [node] [driver] env [POD_NAME] is [] in driver for resource [1]"
+    # Scope isolation check still applies with custom values
+    - "Run [validate_pstore_multiaz.sh]"
+    # cleanup
+    - "Enable forceRemoveDriver on CR [1]"
+    - "Delete custom resource [1]"
+    - "Validate [powerstore] driver from CR [1] is not installed"
+  customTest:
+    - name: validate_pstore_multiaz.sh
+      run:
+        - /bin/bash validate_pstore_multiaz.sh ${E2E_NS_POWERSTORE}
+
+# S3 — Backward compatibility: no zone config in CR → operator uses defaults
+# Validates: existing deployments (no zone env vars in CR spec) still receive
+# the default zone topology key and default capacity-poll interval so that
+# existing workloads are unaffected after upgrade (UC-4 / AC backward compat).
+# Also guards against BUG-002 regression: zone defaults injected by the
+# operator must not cause InvalidArgument on arrayID-only StorageClasses.
+- scenario: "Install PowerStore Driver (Multi-AZ Backward Compatibility - No Zone Config
+    in CR)"
+  paths:
+    - "testfiles/storage_csm_powerstore_standalone.yaml"
+  tags:
+    - "powerstore"
+    - "powerstore-multiaz"
+  steps:
+    - "Given an environment with k8s or openshift, and CSM operator installed"
+    - "Create Secret with template [testfiles/powerstore-templates/powerstore-secret-template.yaml]
+      name [powerstore-config] in namespace [${E2E_NS_POWERSTORE}] for [powerstore]"
+    - "Apply custom resource [1]"
+    - "Validate custom resource [1]"
+    - "Validate [powerstore] driver from CR [1] is installed"
+    # Operator must inject default zone key even when CR omits it (backward compat)
+    - "Validate [controller] [driver] env [X_CSI_POWERSTORE_ZONE_TOPOLOGY_KEY]
+      is [topology.kubernetes.io/zone] in driver for resource [1]"
+    - "Validate [node] [driver] env [X_CSI_POWERSTORE_ZONE_TOPOLOGY_KEY]
+      is [topology.kubernetes.io/zone] in driver for resource [1]"
+    # Operator must inject default capacity-poll interval (controller only)
+    - "Validate [controller] [driver] env [X_CSI_CAPACITY_POLL_INTERVAL]
+      is [5m] in driver for resource [1]"
+    # GAP-001: POD_NAME present even when zone config is absent
+    - "Validate [controller] [driver] env [POD_NAME] is [] in driver for resource [1]"
+    - "Validate [node] [driver] env [POD_NAME] is [] in driver for resource [1]"
+    # Scope isolation must hold even for default-wired deployment
+    - "Run [validate_pstore_multiaz.sh]"
+    # cleanup
+    - "Enable forceRemoveDriver on CR [1]"
+    - "Delete custom resource [1]"
+    - "Validate [powerstore] driver from CR [1] is not installed"
+  customTest:
+    - name: validate_pstore_multiaz.sh
+      run:
+        - /bin/bash validate_pstore_multiaz.sh ${E2E_NS_POWERSTORE}
+
 - scenario: "Install Unity Driver(Standalone)"
   paths:
     - "testfiles/storage_csm_unity.yaml"
@@ -3149,16 +3321,22 @@
     - "metro-site-failure"
   steps:
     - "Given an environment with k8s or openshift, and CSM operator installed"
-    - "Create StorageClass with template [testfiles/powermax-templates/powermax-storageclass-template.yaml] for [powermax]"
+    - "Create StorageClass with template [testfiles/powermax-templates/powermax-storageclass-template.yaml]
+      for [powermax]"
     - "Set up reverse proxy tls secret namespace [${E2E_NS_POWERMAX}]"
-    - "Create resource with template [testfiles/powermax-templates/powermax-secret-template.yaml] for [powermaxCreds]"
-    - "Create ConfigMap with template [testfiles/powermax-templates/powermax_reverse_proxy_config.yaml] name [powermax-reverseproxy-config] in namespace [${E2E_NS_POWERMAX}] for [powermaxAuthSidecar]"
-    - "Create resource with template [testfiles/powermax-templates/powermax-array-config.yaml] for [powermaxArrayConfig]"
+    - "Create resource with template [testfiles/powermax-templates/powermax-secret-template.yaml]
+      for [powermaxCreds]"
+    - "Create ConfigMap with template [testfiles/powermax-templates/powermax_reverse_proxy_config.yaml]
+      name [powermax-reverseproxy-config] in namespace [${E2E_NS_POWERMAX}] for [powermaxAuthSidecar]"
+    - "Create resource with template [testfiles/powermax-templates/powermax-array-config.yaml]
+      for [powermaxArrayConfig]"
     - "Apply custom resource [1]"
     - "Validate custom resource [1]"
     - "Validate [powermax] driver from CR [1] is installed"
-    - "Validate [controller] [driver] env [X_CSI_POWERMAX_METRO_SITE_FAILURE_HANDLING_ENABLED] is [true] in driver for resource [1]"
-    - "Validate [node] [driver] env [X_CSI_POWERMAX_METRO_SITE_FAILURE_HANDLING_ENABLED] is [true] in driver for resource [1]"
+    - "Validate [controller] [driver] env [X_CSI_POWERMAX_METRO_SITE_FAILURE_HANDLING_ENABLED]
+      is [true] in driver for resource [1]"
+    - "Validate [node] [driver] env [X_CSI_POWERMAX_METRO_SITE_FAILURE_HANDLING_ENABLED]
+      is [true] in driver for resource [1]"
     - "Enable forceRemoveDriver on CR [1]"
     - "Delete custom resource [1]"
     - "Validate [powermax] driver from CR [1] is not installed"
@@ -3731,6 +3909,7 @@
     - "Validate [authorization-proxy-server] module from CR [1] is installed"
     - "Configure authorization-proxy-server with template [4] for [powermax] for CR
       [1]"
+    - "Validate [powermax] Storage status fields are populated"
     - "Create StorageClass with template [testfiles/powermax-templates/powermax-storageclass-template.yaml]
       for [powermax]"
     - "Create Secret with template [testfiles/powermax-templates/csm-authorization-config.json]
@@ -5271,10 +5450,10 @@
     - "Create Secret with template [testfiles/powerstore-templates/powerstore-secret-template.yaml]
       name [powerstore-config] in namespace [${E2E_NS_POWERSTORE}] for [powerstore]"
     - "Apply custom resource [1]"
-    - "Validate deployment from CR [1] has image [quay.io/dell/container-storage-modules/podmon:v1.17.0]
-      in container [podmon]"
-    - "Validate daemonset from CR [1] has image [quay.io/dell/container-storage-modules/podmon:v1.17.0]
-      in container [podmon]"
+    - "Validate deployment from CR [1] has resolved module image [resiliency] component
+      [podmon]"
+    - "Validate daemonset from CR [1] has resolved module image [resiliency] component
+      [podmon]"
     # cleanup
     - "Enable forceRemoveDriver on CR [1]"
     - "Delete custom resource [1]"
@@ -5365,6 +5544,132 @@
     - "Enable forceRemoveDriver on CR [1]"
     - "Delete custom resource [1]"
     - "Validate [powerscale] driver from CR [1] is not installed"
+
+# ---- Image allowlist enforcement tests ----
+
+- scenario: "Image allowlist is enforced when the upgrade check reports an invalid
+    upgrade"
+  paths:
+    - "testfiles/storage_csm_powerscale_upgrade_check_bypass.yaml"
+  tags:
+    - "powerscale"
+    - "sanity"
+  steps:
+    - "Given an environment with k8s or openshift, and CSM operator installed"
+    - "Create Secret with template [testfiles/powerscale-templates/powerscale-secret-template.yaml]
+      name [isilon-creds] in namespace [${E2E_NS_POWERSCALE}] for [powerscale]"
+    - "Delete all CSM from namespace [${E2E_NS_POWERSCALE}]"
+    # CR uses a customRegistry outside the allowlist and an annotation that makes the upgrade check fail
+    - "Apply custom resource [1]"
+    # PreChecks must reject the CR instead of silently continuing to deploy
+    - "Validate custom resource [1] is failed"
+    # The allowlist must reject the CR before the upgrade check runs; an upgrade check error here would mean the order regressed
+    - "Validate custom resource [1] event contains [failed image allowlist validation:
+      image allowlist validation failed: spec.customRegistry \"attacker.example.com\"
+      is not in the allowed registries list]"
+    - "Validate daemonset from CR [1] is not created"
+    # cleanup
+    - "Delete custom resource [1]"
+    - "Validate [powerscale] driver from CR [1] is not installed"
+
+- scenario: "Invalid upgrade is rejected on a driver CR with a disabled authorization
+    module without relying on the image allowlist"
+  paths:
+    - "testfiles/storage_csm_powerscale_upgrade_check_invalid_upgrade.yaml"
+  tags:
+    - "powerscale"
+    - "sanity"
+  steps:
+    - "Given an environment with k8s or openshift, and CSM operator installed"
+    - "Create Secret with template [testfiles/powerscale-templates/powerscale-secret-template.yaml]
+      name [isilon-creds] in namespace [${E2E_NS_POWERSCALE}] for [powerscale]"
+    - "Delete all CSM from namespace [${E2E_NS_POWERSCALE}]"
+    # No customRegistry: only the upgrade check can reject this CR
+    - "Apply custom resource [1]"
+    - "Validate custom resource [1] is failed"
+    # Driver upgrade path rejected it: the message names the powerscale entity. The authorization path would
+    # instead name authorization-proxy-server or report "switching the Authorization proxy server from ... is not supported"
+    - "Validate custom resource [1] event contains [failed upgrade check: direct upgrade
+      from powerscale config version v1.0.0]"
+    - "Validate daemonset from CR [1] is not created"
+    # cleanup
+    - "Delete custom resource [1]"
+    - "Validate [powerscale] driver from CR [1] is not installed"
+
+- scenario: "Image allowlist is enforced when a PowerScale upgrade targets an attacker-controlled
+    registry"
+  paths:
+    - "testfiles/storage_csm_powerscale_n_minus_1.yaml"
+    - "testfiles/storage_csm_powerscale_attacker_registry.yaml"
+  tags:
+    - "powerscale"
+    - "sanity"
+  steps:
+    - "Given an environment with k8s or openshift, and CSM operator installed"
+    - "Create resource with template [testfiles/common-templates/csm-images.yaml]
+      in namespace [${OPERATOR_NAMESPACE}]"
+    - "Create Secret with template [testfiles/powerscale-templates/powerscale-secret-template.yaml]
+      name [isilon-creds] in namespace [${E2E_NS_POWERSCALE}] for [powerscale]"
+    # Real install of the previous version, so the operator records the installed version itself
+    - "Apply custom resource [1]"
+    - "Validate custom resource [1]"
+    - "Validate [powerscale] driver from CR [1] is installed"
+    # Upgrade the running CR to a spec whose customRegistry is outside the allowlist
+    - "Upgrade from custom resource [1] to [2]"
+    # The allowlist must reject the upgrade
+    - "Validate custom resource [1] event contains [failed image allowlist validation:
+      image allowlist validation failed: spec.customRegistry \"attacker.example.com\"
+      is not in the allowed registries list]"
+    # cleanup
+    # PreChecks (including the image allowlist) run before the operator's delete handling, so a CR whose spec is
+    # still rejected cannot be uninstalled. Put the valid spec back first so the normal uninstall can run.
+    - "Upgrade from custom resource [2] to [1]"
+    - "Validate custom resource [1]"
+    - "Enable forceRemoveDriver on CR [1]"
+    - "Delete custom resource [1]"
+    - "Validate [powerscale] driver from CR [1] is not installed"
+    - "Restore ConfigMap"
+
+- scenario: "Image allowlist is enforced on authorization proxy server image fields"
+  paths:
+    - "testfiles/authorization-templates/storage_csm_authorization_v2_proxy_server_disallowed_image.yaml"
+    - "../../operatorconfig/moduleconfig/authorization/{authorization-proxy-server}/authorization-crds.yaml"
+  tags:
+    - "authorizationproxyserver"
+    - "sanity"
+  steps:
+    - "Given an environment with k8s or openshift, and CSM operator installed"
+    - "Install Authorization CRDs [2]"
+    - "Create [authorization-proxy-server] prerequisites from CR [1]"
+    - "Create Secret from file [testfiles/authorization-templates/storage_csm_authorization_k8s_secret.yaml]
+      name [secret-1] in namespace [${E2E_NS_AUTH}] for [powerflex]"
+    # CR sets roleService to an image outside the allowlist
+    - "Apply custom resource [1]"
+    - "Validate custom resource [1] is failed"
+    - "Validate custom resource [1] event contains [roleService (authorization-proxy-server/proxy-server):
+      image \"attacker.example.com/csm-authorization-role:nightly\" is not from an
+      allowed registry]"
+    # No authorization service may be deployed with the cluster-wide service account bindings
+    - "Validate deployment [role-service] from CR [1] is not created"
+    - "Validate deployment [proxy-server] from CR [1] is not created"
+    # cleanup
+    - "Delete custom resource [1]"
+    - "Validate [authorization] module pods from CR [1] is not installed"
+    - "Delete Authorization CRDs [2]"
+
+- scenario: "CRD rejects authorization proxy server image overrides when spec.version is set"
+  paths:
+    - "testfiles/authorization-templates/storage_csm_authorization_v2_proxy_server_version_with_image.yaml"
+  tags:
+    - "authorizationproxyserver"
+    - "sanity"
+  steps:
+    - "Given an environment with k8s or openshift, and CSM operator installed"
+    # CR sets spec.version together with a proxy-server image override: the CRD rejects it at
+    # admission, so it never reaches the operator and the image allowlist is not involved
+    - "Apply custom resource [1] is rejected with [authorization proxy-server image overrides
+      are forbidden when spec.version is set]"
+    - "Validate no ContainerStorageModule resources in namespace [${E2E_NS_AUTH}]"
 
 # ---- Rollback/Upgrade Integration Tests ----
 # All scenarios use spec.version (no configVersion) with images resolved via configMap.
@@ -5840,7 +6145,7 @@
       CR [1]"
     # Trigger rollback via invalid image
     - "Set operator failure grace period to [1m]"
-    - "Set ConfigMap image [proxy-service] to [quay.io/dell/container-storage-modules/csm-authorization-proxy:DOES-NOT-EXIST]"
+    - "Set ConfigMap image [csm-authorization] to [quay.io/dell/container-storage-modules/csm-authorization:DOES-NOT-EXIST]"
     - "Install Authorization CRDs [4]"
     - "Upgrade from custom resource [1] to [2]"
     - "Validate pre-upgrade snapshot exists on CR [2]"
@@ -5868,7 +6173,7 @@
   steps:
     - "Given an environment with k8s or openshift, and CSM operator installed"
     - "Create resource with template [testfiles/common-templates/csm-images.yaml]
-      in namespace [dell-csm-operator]"
+      in namespace [${OPERATOR_NAMESPACE}]"
     - "Create Secret with template [testfiles/powerscale-templates/powerscale-secret-template.yaml]
       name [isilon-creds] in namespace [${E2E_NS_POWERSCALE}] for [powerscale]"
     - "Apply custom resource [1]"
@@ -5894,7 +6199,7 @@
   steps:
     - "Given an environment with k8s or openshift, and CSM operator installed"
     - "Create resource with template [testfiles/common-templates/csm-images.yaml]
-      in namespace [dell-csm-operator]"
+      in namespace [${OPERATOR_NAMESPACE}]"
     - "Create Secret with template [testfiles/powerscale-templates/powerscale-secret-template.yaml]
       name [isilon-creds] in namespace [${E2E_NS_POWERSCALE}] for [powerscale]"
     - "Apply custom resource [1]"
@@ -5922,7 +6227,7 @@
   steps:
     - "Given an environment with k8s or openshift, and CSM operator installed"
     - "Create resource with template [testfiles/common-templates/csm-images.yaml]
-      in namespace [dell-csm-operator]"
+      in namespace [${OPERATOR_NAMESPACE}]"
     - "Create Secret with template [testfiles/powerscale-templates/powerscale-secret-template.yaml]
       name [isilon-creds] in namespace [${E2E_NS_POWERSCALE}] for [powerscale]"
     - "Apply custom resource [1]"
@@ -5955,7 +6260,7 @@
   steps:
     - "Given an environment with k8s or openshift, and CSM operator installed"
     - "Create resource with template [testfiles/common-templates/csm-images.yaml]
-      in namespace [dell-csm-operator]"
+      in namespace [${OPERATOR_NAMESPACE}]"
     - "Create Secret with template [testfiles/powerscale-templates/powerscale-secret-template.yaml]
       name [isilon-creds] in namespace [${E2E_NS_POWERSCALE}] for [powerscale]"
     - "Apply custom resource [1]"
@@ -6014,7 +6319,7 @@
     - "Create Secret with template [testfiles/powerscale-templates/powerscale-secret-template.yaml]
       name [isilon-creds] in namespace [${E2E_NS_POWERSCALE}] for [powerscale]"
     - "Create resource with template [testfiles/common-templates/csm-images.yaml]
-      in namespace [dell-csm-operator]"
+      in namespace [${OPERATOR_NAMESPACE}]"
     - "Apply custom resource [1]"
     - "Validate custom resource [1]"
     - "Validate [powerscale] driver from CR [1] is installed"
@@ -6060,7 +6365,7 @@
     - "Create Secret from file [testfiles/authorization-templates/storage_csm_authorization_k8s_secret.yaml]
       name [secret-1] in namespace [${E2E_NS_AUTH}] for [powerscale]"
     - "Create resource with template [testfiles/common-templates/csm-images.yaml]
-      in namespace [dell-csm-operator]"
+      in namespace [${OPERATOR_NAMESPACE}]"
     - "Apply custom resource [1]"
     - "Validate custom resource [1]"
     - "Validate [authorization-proxy-server] module from CR [1] is installed"
@@ -6180,7 +6485,7 @@
     - "Install Authorization CRDs [5]"
     - "Create [authorization-proxy-server] prerequisites from CR [1]"
     - "Create resource with template [testfiles/common-templates/csm-images.yaml]
-      in namespace [dell-csm-operator]"
+      in namespace [${OPERATOR_NAMESPACE}]"
     - "Create resource with template [testfiles/authorization-templates/storage_csm_authorization_secret_provider_class.yaml]
       for [powerscaleAuthCRs]"
     - "Create Secret from file [testfiles/authorization-templates/storage_csm_authorization_k8s_secret.yaml]
@@ -6846,6 +7151,242 @@
     - "Delete custom resource [1]"
 
 # ============================================================================
+# Skip-Upgrade E2E Tests
+#
+# A skip upgrade is an upgrade from a CSM release that is at or above the skip-upgrade
+# floor (upgradePolicy.skipUpgradeFloor in csm-releases.yaml, CSM v1.16.0) but older than
+# the operator's N-2 window. It is allowed, never snapshotted, and never rolled back.
+# Sources below the floor are rejected with guidance to upgrade to the floor first.
+#
+# The operator no longer carries the images or configuration of releases outside the
+# window, so these scenarios install the current release and then rewrite the CR
+# annotations to look like it was deployed by an older operator at the given CSM release
+# ("Simulate upgrade from CSM ..."). The same pattern applies to every driver.
+#
+# The source releases are hardcoded on purpose and do not come from samples/ or
+# csm-releases.yaml, which keep only the N-2 releases. v1.16.3 is the last CSM 1.16 patch;
+# its driver config versions are PowerFlex v2.16.1, PowerMax v2.16.2, and v2.16.0 for
+# PowerScale, PowerStore and Unity. Raise them with upgradePolicy.skipUpgradeFloor.
+# ============================================================================
+
+# ── Unity Skip-Upgrade ──
+
+- scenario: "Skip-Upgrade - Unity direct upgrade from CSM 1.16 (outside N-2 window)"
+  paths:
+    - "testfiles/storage_csm_unity.yaml"
+  tags:
+    - "unity"
+    - "skip-upgrade"
+  steps:
+    - "Given an environment with k8s or openshift, and CSM operator installed"
+    - "Create Secret with template [testfiles/unity-templates/unity-secret-template.yaml]
+      name [unity-creds] in namespace [${E2E_NS_UNITY}] for [unity]"
+    - "Apply custom resource [1]"
+    - "Validate custom resource [1]"
+    - "Validate [unity] driver from CR [1] is installed"
+    - "Simulate upgrade from CSM [v1.16.3] with config version [v2.16.0] on CR [1]"
+    - "Validate event containing [skip upgrade from v1.16.3] on CR [1]"
+    - "Validate skip upgrade completed on CR [1]"
+    - "Validate no pre-upgrade snapshot on CR [1]"
+    - "Validate [unity] driver from CR [1] is installed"
+    - "Enable forceRemoveDriver on CR [1]"
+    - "Delete custom resource [1]"
+
+- scenario: "Skip-Upgrade - Unity source older than CSM 1.16 is rejected"
+  paths:
+    - "testfiles/storage_csm_unity.yaml"
+  tags:
+    - "unity"
+    - "skip-upgrade"
+  steps:
+    - "Given an environment with k8s or openshift, and CSM operator installed"
+    - "Create Secret with template [testfiles/unity-templates/unity-secret-template.yaml]
+      name [unity-creds] in namespace [${E2E_NS_UNITY}] for [unity]"
+    - "Apply custom resource [1]"
+    - "Validate custom resource [1]"
+    - "Validate [unity] driver from CR [1] is installed"
+    - "Simulate upgrade from CSM [v1.15.0] with config version [v2.15.0] on CR [1]"
+    - "Validate skip upgrade not possible on CR [1]"
+    - "Validate event containing [manually upgrade this CR to CSM v1.16.0] on CR [1]"
+    - "Reset simulated upgrade state on CR [1]"
+    - "Enable forceRemoveDriver on CR [1]"
+    - "Delete custom resource [1]"
+
+- scenario: "Skip-Upgrade - Unity failed skip upgrade is not rolled back"
+  paths:
+    - "testfiles/storage_csm_unity.yaml"
+  tags:
+    - "unity"
+    - "skip-upgrade"
+  steps:
+    - "Given an environment with k8s or openshift, and CSM operator installed"
+    - "Create Secret with template [testfiles/unity-templates/unity-secret-template.yaml]
+      name [unity-creds] in namespace [${E2E_NS_UNITY}] for [unity]"
+    - "Apply custom resource [1]"
+    - "Validate custom resource [1]"
+    - "Validate [unity] driver from CR [1] is installed"
+    - "Set operator failure grace period to [1m]"
+    - "Set ConfigMap image [unity] to [quay.io/dell/container-storage-modules/csi-unity:DOES-NOT-EXIST]"
+    - "Simulate upgrade from CSM [v1.16.3] with config version [v2.16.0] on CR [1]"
+    - "Validate skip upgrade was not rolled back on CR [1]"
+    - "Validate event containing [not available for skip upgrades] on CR [1]"
+    - "Validate no event containing [starting automatic rollback] on CR [1]"
+    - "Restore ConfigMap"
+    - "Set operator failure grace period to [10m]"
+    - "Enable forceRemoveDriver on CR [1]"
+    - "Delete custom resource [1]"
+
+- scenario: "Skip-Upgrade - Unity auto-upgrade from CSM 1.16 (outside N-2 window)"
+  paths:
+    - "testfiles/storage_csm_unity.yaml"
+  tags:
+    - "unity"
+    - "skip-upgrade"
+    - "auto-upgrade"
+  steps:
+    - "Given an environment with k8s or openshift, and CSM operator installed"
+    - "Create Secret with template [testfiles/unity-templates/unity-secret-template.yaml]
+      name [unity-creds] in namespace [${E2E_NS_UNITY}] for [unity]"
+    - "Apply custom resource [1]"
+    - "Validate custom resource [1]"
+    - "Validate [unity] driver from CR [1] is installed"
+    - "Simulate auto-upgrade from CSM [v1.16.3] with config version [v2.16.0] on CR
+      [1]"
+    - "Validate auto-upgrade completed on CR [1] with version [n]"
+    - "Validate event containing [Auto-upgrade initiated: upgrading from v1.16.3]
+      on CR [1]"
+    - "Validate skip upgrade completed on CR [1]"
+    - "Validate no pre-upgrade snapshot on CR [1]"
+    - "Validate [unity] driver from CR [1] is installed"
+    - "Enable forceRemoveDriver on CR [1]"
+    - "Delete custom resource [1]"
+
+- scenario: "Skip-Upgrade - Unity auto-upgrade is blocked for CSM older than 1.16"
+  paths:
+    - "testfiles/storage_csm_unity.yaml"
+  tags:
+    - "unity"
+    - "skip-upgrade"
+    - "auto-upgrade"
+  steps:
+    - "Given an environment with k8s or openshift, and CSM operator installed"
+    - "Create Secret with template [testfiles/unity-templates/unity-secret-template.yaml]
+      name [unity-creds] in namespace [${E2E_NS_UNITY}] for [unity]"
+    - "Apply custom resource [1]"
+    - "Validate custom resource [1]"
+    - "Validate [unity] driver from CR [1] is installed"
+    - "Simulate auto-upgrade from CSM [v1.15.0] with config version [v2.15.0] on CR
+      [1]"
+    - "Validate skip upgrade not possible on CR [1]"
+    - "Validate event containing [manually upgrade this CR to CSM v1.16.0] on CR [1]"
+    - "Reset simulated upgrade state on CR [1]"
+    - "Enable forceRemoveDriver on CR [1]"
+    - "Delete custom resource [1]"
+
+# ── PowerFlex Skip-Upgrade ──
+
+- scenario: "Skip-Upgrade - PowerFlex direct upgrade from CSM 1.16 (outside N-2 window)"
+  paths:
+    - "testfiles/storage_csm_powerflex.yaml"
+  tags:
+    - "powerflex"
+    - "skip-upgrade"
+  steps:
+    - "Given an environment with k8s or openshift, and CSM operator installed"
+    - "Create Secret with template [testfiles/powerflex-templates/powerflex-secret-template.yaml]
+      name [vxflexos-config] in namespace [${E2E_NS_POWERFLEX}] for [powerflex]"
+    - "If POWERFLEX_SDC_SFTP_REPO_ENABLED: Configure Powerflex SFTP from template
+      [testfiles/powerflex-templates/powerflex-sftp-secret-private.crt] private-secret
+      [sdcsftprepo-private-secret] public-secret [sdcsftprepo-public-secret] in namespace
+      [${E2E_NS_POWERFLEX}] for [powerflex] CR [1]"
+    - "Apply custom resource [1]"
+    - "Validate custom resource [1]"
+    - "Validate [powerflex] driver from CR [1] is installed"
+    - "Simulate upgrade from CSM [v1.16.3] with config version [v2.16.1] on CR [1]"
+    - "Validate event containing [skip upgrade from v1.16.3] on CR [1]"
+    - "Validate skip upgrade completed on CR [1]"
+    - "Validate no pre-upgrade snapshot on CR [1]"
+    - "Validate [powerflex] driver from CR [1] is installed"
+    - "Enable forceRemoveDriver on CR [1]"
+    - "Delete custom resource [1]"
+
+# ── PowerStore Skip-Upgrade ──
+
+- scenario: "Skip-Upgrade - PowerStore direct upgrade from CSM 1.16 (outside N-2 window)"
+  paths:
+    - "testfiles/storage_csm_powerstore.yaml"
+  tags:
+    - "powerstore"
+    - "skip-upgrade"
+  steps:
+    - "Given an environment with k8s or openshift, and CSM operator installed"
+    - "Create Secret with template [testfiles/powerstore-templates/powerstore-secret-template.yaml]
+      name [powerstore-config] in namespace [${E2E_NS_POWERSTORE}] for [powerstore]"
+    - "Apply custom resource [1]"
+    - "Validate custom resource [1]"
+    - "Validate [powerstore] driver from CR [1] is installed"
+    - "Simulate upgrade from CSM [v1.16.3] with config version [v2.16.0] on CR [1]"
+    - "Validate event containing [skip upgrade from v1.16.3] on CR [1]"
+    - "Validate skip upgrade completed on CR [1]"
+    - "Validate no pre-upgrade snapshot on CR [1]"
+    - "Validate [powerstore] driver from CR [1] is installed"
+    - "Enable forceRemoveDriver on CR [1]"
+    - "Delete custom resource [1]"
+
+# ── PowerScale Skip-Upgrade ──
+
+- scenario: "Skip-Upgrade - PowerScale direct upgrade from CSM 1.16 (outside N-2 window)"
+  paths:
+    - "testfiles/storage_csm_powerscale.yaml"
+  tags:
+    - "powerscale"
+    - "skip-upgrade"
+  steps:
+    - "Given an environment with k8s or openshift, and CSM operator installed"
+    - "Create resource with template [testfiles/common-templates/csm-images.yaml]
+      for ['']"
+    - "Create Secret with template [testfiles/powerscale-templates/powerscale-secret-template.yaml]
+      name [isilon-creds] in namespace [${E2E_NS_POWERSCALE}] for [powerscale]"
+    - "Apply custom resource [1]"
+    - "Validate custom resource [1]"
+    - "Validate [powerscale] driver from CR [1] is installed"
+    - "Simulate upgrade from CSM [v1.16.3] with config version [v2.16.0] on CR [1]"
+    - "Validate event containing [skip upgrade from v1.16.3] on CR [1]"
+    - "Validate skip upgrade completed on CR [1]"
+    - "Validate no pre-upgrade snapshot on CR [1]"
+    - "Validate [powerscale] driver from CR [1] is installed"
+    - "Enable forceRemoveDriver on CR [1]"
+    - "Delete custom resource [1]"
+
+# ── PowerMax Skip-Upgrade ──
+
+- scenario: "Skip-Upgrade - PowerMax direct upgrade from CSM 1.16 (outside N-2 window)"
+  paths:
+    - "testfiles/storage_csm_powermax.yaml"
+  tags:
+    - "powermax"
+    - "skip-upgrade"
+  steps:
+    - "Given an environment with k8s or openshift, and CSM operator installed"
+    - "Set up reverse proxy tls secret namespace [${E2E_NS_POWERMAX}]"
+    - "Create resource with template [testfiles/powermax-templates/powermax-secret-template.yaml]
+      for [powermaxCreds]"
+    - "Create ConfigMap with template [testfiles/powermax-templates/powermax_reverse_proxy_config.yaml]
+      name [powermax-reverseproxy-config] in namespace [${E2E_NS_POWERMAX}] for [powermaxAuthSidecar]"
+    - "Create resource with template [testfiles/powermax-templates/powermax-array-config.yaml]
+      for [powermaxArrayConfig]"
+    - "Apply custom resource [1]"
+    - "Validate custom resource [1]"
+    - "Validate [powermax] driver from CR [1] is installed"
+    - "Simulate upgrade from CSM [v1.16.3] with config version [v2.16.2] on CR [1]"
+    - "Validate event containing [skip upgrade from v1.16.3] on CR [1]"
+    - "Validate skip upgrade completed on CR [1]"
+    - "Validate no pre-upgrade snapshot on CR [1]"
+    - "Validate [powermax] driver from CR [1] is installed"
+    - "Enable forceRemoveDriver on CR [1]"
+    - "Delete custom resource [1]"
+
+# ============================================================================
 # PowerScale mTLS NFS Transport E2E Tests (ER-K8S-BR99506-001-powerscale-mtls-nfs-transport)
 # ============================================================================
 
@@ -6857,19 +7398,23 @@
     - "mtls"
   steps:
     - "Given an environment with k8s or openshift, and CSM operator installed"
-    - "Create StorageClass with template [testfiles/powerscale-templates/powerscale-storageclass-mtls-template.yaml] for [powerscale]"
-    - "Create Secret with template [testfiles/powerscale-templates/powerscale-secret-mtls-template.yaml] name [isilon-creds] in namespace [${E2E_NS_POWERSCALE}] for [powerscale]"
+    - "Create StorageClass with template [testfiles/powerscale-templates/powerscale-storageclass-mtls-template.yaml]
+      for [powerscale]"
+    - "Create Secret with template [testfiles/powerscale-templates/powerscale-secret-mtls-template.yaml]
+      name [isilon-creds] in namespace [${E2E_NS_POWERSCALE}] for [powerscale]"
     - "Apply custom resource [1]"
     - "Validate custom resource [1]"
     - "Validate [powerscale] driver from CR [1] is installed"
     - "Validate mTLS environment variables are set for resource [1]"
     # Test mTLS mount with PVC and Pod
-    - "Create resource with template [testfiles/powerscale-templates/powerscale-pod-mtls-template.yaml] in namespace [${E2E_NS_POWERSCALE}]"
+    - "Create resource with template [testfiles/powerscale-templates/powerscale-pod-mtls-template.yaml]
+      in namespace [${E2E_NS_POWERSCALE}]"
     - "Validate PVC [pscale-pvc-mtls] is bound in namespace [${E2E_NS_POWERSCALE}]"
     - "Validate Pod [pscale-pod-mtls] is running in namespace [${E2E_NS_POWERSCALE}]"
     - "Validate mTLS mount in Pod [pscale-pod-mtls] in namespace [${E2E_NS_POWERSCALE}]"
     # Cleanup
-    - "Delete resource [testfiles/powerscale-templates/powerscale-pod-mtls-template.yaml] in namespace [${E2E_NS_POWERSCALE}]"
+    - "Delete resource [testfiles/powerscale-templates/powerscale-pod-mtls-template.yaml]
+      in namespace [${E2E_NS_POWERSCALE}]"
     - "Enable forceRemoveDriver on CR [1]"
     - "Delete custom resource [1]"
     - "Validate [powerscale] driver from CR [1] is not installed"
@@ -6882,18 +7427,23 @@
     - "mtls"
   steps:
     - "Given an environment with k8s or openshift, and CSM operator installed"
-    - "Create StorageClass with template [testfiles/powerscale-templates/powerscale-storageclass-mtls-template.yaml] for [powerscale]"
-    - "Create Secret with template [testfiles/powerscale-templates/powerscale-secret-mtls-template.yaml] name [isilon-creds] in namespace [${E2E_NS_POWERSCALE}] for [powerscale]"
+    - "Create StorageClass with template [testfiles/powerscale-templates/powerscale-storageclass-mtls-template.yaml]
+      for [powerscale]"
+    - "Create Secret with template [testfiles/powerscale-templates/powerscale-secret-mtls-template.yaml]
+      name [isilon-creds] in namespace [${E2E_NS_POWERSCALE}] for [powerscale]"
     - "Apply custom resource [1]"
     - "Validate custom resource [1]"
     - "Validate [powerscale] driver from CR [1] is installed"
     # Verify StorageClass FQDN takes precedence
-    - "Create resource with template [testfiles/powerscale-templates/powerscale-pod-mtls-template.yaml] in namespace [${E2E_NS_POWERSCALE}]"
+    - "Create resource with template [testfiles/powerscale-templates/powerscale-pod-mtls-template.yaml]
+      in namespace [${E2E_NS_POWERSCALE}]"
     - "Validate PVC [pscale-pvc-mtls] is bound in namespace [${E2E_NS_POWERSCALE}]"
     - "Validate Pod [pscale-pod-mtls] is running in namespace [${E2E_NS_POWERSCALE}]"
-    - "Validate StorageClass FQDN precedence for Pod [pscale-pod-mtls] in namespace [${E2E_NS_POWERSCALE}]"
+    - "Validate StorageClass FQDN precedence for Pod [pscale-pod-mtls] in namespace
+      [${E2E_NS_POWERSCALE}]"
     # Cleanup
-    - "Delete resource [testfiles/powerscale-templates/powerscale-pod-mtls-template.yaml] in namespace [${E2E_NS_POWERSCALE}]"
+    - "Delete resource [testfiles/powerscale-templates/powerscale-pod-mtls-template.yaml]
+      in namespace [${E2E_NS_POWERSCALE}]"
     - "Enable forceRemoveDriver on CR [1]"
     - "Delete custom resource [1]"
     - "Validate [powerscale] driver from CR [1] is not installed"
@@ -6906,16 +7456,22 @@
     - "mtls"
   steps:
     - "Given an environment with k8s or openshift, and CSM operator installed"
-    - "Create StorageClass with template [testfiles/powerscale-templates/powerscale-storageclass-mtls-no-fqdn-template.yaml] for [powerscale]"
-    - "Create Secret with template [testfiles/powerscale-templates/powerscale-secret-mtls-secret-sentinel-template.yaml] name [isilon-creds] in namespace [${E2E_NS_POWERSCALE}] for [powerscale]"
-    - "Set [common] env [X_CSI_ISI_NFS_MOUNT_FQDN] to [env.smartconnect.example.com] in resource [1]"
+    - "Create StorageClass with template [testfiles/powerscale-templates/powerscale-storageclass-mtls-no-fqdn-template.yaml]
+      for [powerscale]"
+    - "Create Secret with template [testfiles/powerscale-templates/powerscale-secret-mtls-secret-sentinel-template.yaml]
+      name [isilon-creds] in namespace [${E2E_NS_POWERSCALE}] for [powerscale]"
+    - "Set [common] env [X_CSI_ISI_NFS_MOUNT_FQDN] to [env.smartconnect.example.com]
+      in resource [1]"
     - "Apply custom resource [1]"
     - "Validate custom resource [1]"
     - "Validate [powerscale] driver from CR [1] is installed"
-    - "Create resource with template [testfiles/powerscale-templates/powerscale-pvc-mtls-secret-fallback-template.yaml] in namespace [${E2E_NS_POWERSCALE}]"
+    - "Create resource with template [testfiles/powerscale-templates/powerscale-pvc-mtls-secret-fallback-template.yaml]
+      in namespace [${E2E_NS_POWERSCALE}]"
     - "Validate PVC [pscale-pvc-mtls-secret-fallback] is bound in namespace [${E2E_NS_POWERSCALE}]"
-    - "Validate FQDN fallback from [Secret] for PVC [pscale-pvc-mtls-secret-fallback] expected [secret.smartconnect.example.com] in namespace [${E2E_NS_POWERSCALE}]"
-    - "Delete resource [testfiles/powerscale-templates/powerscale-pvc-mtls-secret-fallback-template.yaml] in namespace [${E2E_NS_POWERSCALE}]"
+    - "Validate FQDN fallback from [Secret] for PVC [pscale-pvc-mtls-secret-fallback]
+      expected [secret.smartconnect.example.com] in namespace [${E2E_NS_POWERSCALE}]"
+    - "Delete resource [testfiles/powerscale-templates/powerscale-pvc-mtls-secret-fallback-template.yaml]
+      in namespace [${E2E_NS_POWERSCALE}]"
     - "Enable forceRemoveDriver on CR [1]"
     - "Delete custom resource [1]"
     - "Validate [powerscale] driver from CR [1] is not installed"
@@ -6928,16 +7484,22 @@
     - "mtls"
   steps:
     - "Given an environment with k8s or openshift, and CSM operator installed"
-    - "Create StorageClass with template [testfiles/powerscale-templates/powerscale-storageclass-mtls-no-fqdn-template.yaml] for [powerscale]"
-    - "Create Secret with template [testfiles/powerscale-templates/powerscale-secret-template.yaml] name [isilon-creds] in namespace [${E2E_NS_POWERSCALE}] for [powerscale]"
-    - "Set [common] env [X_CSI_ISI_NFS_MOUNT_FQDN] to [env.smartconnect.example.com] in resource [1]"
+    - "Create StorageClass with template [testfiles/powerscale-templates/powerscale-storageclass-mtls-no-fqdn-template.yaml]
+      for [powerscale]"
+    - "Create Secret with template [testfiles/powerscale-templates/powerscale-secret-template.yaml]
+      name [isilon-creds] in namespace [${E2E_NS_POWERSCALE}] for [powerscale]"
+    - "Set [common] env [X_CSI_ISI_NFS_MOUNT_FQDN] to [env.smartconnect.example.com]
+      in resource [1]"
     - "Apply custom resource [1]"
     - "Validate custom resource [1]"
     - "Validate [powerscale] driver from CR [1] is installed"
-    - "Create resource with template [testfiles/powerscale-templates/powerscale-pvc-mtls-env-fallback-template.yaml] in namespace [${E2E_NS_POWERSCALE}]"
+    - "Create resource with template [testfiles/powerscale-templates/powerscale-pvc-mtls-env-fallback-template.yaml]
+      in namespace [${E2E_NS_POWERSCALE}]"
     - "Validate PVC [pscale-pvc-mtls-env-fallback] is bound in namespace [${E2E_NS_POWERSCALE}]"
-    - "Validate FQDN fallback from [Environment] for PVC [pscale-pvc-mtls-env-fallback] expected [env.smartconnect.example.com] in namespace [${E2E_NS_POWERSCALE}]"
-    - "Delete resource [testfiles/powerscale-templates/powerscale-pvc-mtls-env-fallback-template.yaml] in namespace [${E2E_NS_POWERSCALE}]"
+    - "Validate FQDN fallback from [Environment] for PVC [pscale-pvc-mtls-env-fallback]
+      expected [env.smartconnect.example.com] in namespace [${E2E_NS_POWERSCALE}]"
+    - "Delete resource [testfiles/powerscale-templates/powerscale-pvc-mtls-env-fallback-template.yaml]
+      in namespace [${E2E_NS_POWERSCALE}]"
     - "Enable forceRemoveDriver on CR [1]"
     - "Delete custom resource [1]"
     - "Validate [powerscale] driver from CR [1] is not installed"
@@ -6951,21 +7513,26 @@
   steps:
     - "Given an environment with k8s or openshift, and CSM operator installed"
     # Use StorageClass WITHOUT SmartConnectZoneFQDN to test fallback
-    - "Create StorageClass with template [testfiles/powerscale-templates/powerscale-storageclass-mtls-no-fqdn-template.yaml] for [powerscale]"
+    - "Create StorageClass with template [testfiles/powerscale-templates/powerscale-storageclass-mtls-no-fqdn-template.yaml]
+      for [powerscale]"
     # Secret has nfsMountFQDN set, environment has X_CSI_ISI_NFS_MOUNT_FQDN set
     # Driver should resolve FQDN from Secret or environment since StorageClass omits it
-    - "Create Secret with template [testfiles/powerscale-templates/powerscale-secret-mtls-template.yaml] name [isilon-creds] in namespace [${E2E_NS_POWERSCALE}] for [powerscale]"
+    - "Create Secret with template [testfiles/powerscale-templates/powerscale-secret-mtls-template.yaml]
+      name [isilon-creds] in namespace [${E2E_NS_POWERSCALE}] for [powerscale]"
     - "Apply custom resource [1]"
     - "Validate custom resource [1]"
     - "Validate [powerscale] driver from CR [1] is installed"
     # Create PVC/Pod using the no-FQDN StorageClass
-    - "Create resource with template [testfiles/powerscale-templates/powerscale-pod-mtls-no-fqdn-template.yaml] in namespace [${E2E_NS_POWERSCALE}]"
+    - "Create resource with template [testfiles/powerscale-templates/powerscale-pod-mtls-no-fqdn-template.yaml]
+      in namespace [${E2E_NS_POWERSCALE}]"
     - "Validate PVC [pscale-pvc-mtls-no-fqdn] is bound in namespace [${E2E_NS_POWERSCALE}]"
     - "Validate Pod [pscale-pod-mtls-no-fqdn] is running in namespace [${E2E_NS_POWERSCALE}]"
     # Verify FQDN was resolved from Secret/environment and persisted in PV
-    - "Validate FQDN fallback precedence for Pod [pscale-pod-mtls-no-fqdn] in namespace [${E2E_NS_POWERSCALE}]"
+    - "Validate FQDN fallback precedence for Pod [pscale-pod-mtls-no-fqdn] in namespace
+      [${E2E_NS_POWERSCALE}]"
     # Cleanup
-    - "Delete resource [testfiles/powerscale-templates/powerscale-pod-mtls-no-fqdn-template.yaml] in namespace [${E2E_NS_POWERSCALE}]"
+    - "Delete resource [testfiles/powerscale-templates/powerscale-pod-mtls-no-fqdn-template.yaml]
+      in namespace [${E2E_NS_POWERSCALE}]"
     - "Enable forceRemoveDriver on CR [1]"
     - "Delete custom resource [1]"
     - "Validate [powerscale] driver from CR [1] is not installed"
@@ -6978,18 +7545,22 @@
     - "mtls"
   steps:
     - "Given an environment with k8s or openshift, and CSM operator installed"
-    - "Create StorageClass with template [testfiles/powerscale-templates/powerscale-storageclass-mtls-template.yaml] for [powerscale]"
-    - "Create Secret with template [testfiles/powerscale-templates/powerscale-secret-mtls-template.yaml] name [isilon-creds] in namespace [${E2E_NS_POWERSCALE}] for [powerscale]"
+    - "Create StorageClass with template [testfiles/powerscale-templates/powerscale-storageclass-mtls-template.yaml]
+      for [powerscale]"
+    - "Create Secret with template [testfiles/powerscale-templates/powerscale-secret-mtls-template.yaml]
+      name [isilon-creds] in namespace [${E2E_NS_POWERSCALE}] for [powerscale]"
     - "Apply custom resource [1]"
     - "Validate custom resource [1]"
     - "Validate [powerscale] driver from CR [1] is installed"
     # Verify mount options include xprtsec=mtls and vers=4.1
-    - "Create resource with template [testfiles/powerscale-templates/powerscale-pod-mtls-template.yaml] in namespace [${E2E_NS_POWERSCALE}]"
+    - "Create resource with template [testfiles/powerscale-templates/powerscale-pod-mtls-template.yaml]
+      in namespace [${E2E_NS_POWERSCALE}]"
     - "Validate PVC [pscale-pvc-mtls] is bound in namespace [${E2E_NS_POWERSCALE}]"
     - "Validate Pod [pscale-pod-mtls] is running in namespace [${E2E_NS_POWERSCALE}]"
     - "Validate mTLS mount options for Pod [pscale-pod-mtls] in namespace [${E2E_NS_POWERSCALE}]"
     # Cleanup
-    - "Delete resource [testfiles/powerscale-templates/powerscale-pod-mtls-template.yaml] in namespace [${E2E_NS_POWERSCALE}]"
+    - "Delete resource [testfiles/powerscale-templates/powerscale-pod-mtls-template.yaml]
+      in namespace [${E2E_NS_POWERSCALE}]"
     - "Enable forceRemoveDriver on CR [1]"
     - "Delete custom resource [1]"
     - "Validate [powerscale] driver from CR [1] is not installed"
@@ -7002,8 +7573,10 @@
     - "mtls"
   steps:
     - "Given an environment with k8s or openshift, and CSM operator installed"
-    - "Create StorageClass with template [testfiles/powerscale-templates/powerscale-storageclass-mtls-template.yaml] for [powerscale]"
-    - "Create Secret with template [testfiles/powerscale-templates/powerscale-secret-mtls-template.yaml] name [isilon-creds] in namespace [${E2E_NS_POWERSCALE}] for [powerscale]"
+    - "Create StorageClass with template [testfiles/powerscale-templates/powerscale-storageclass-mtls-template.yaml]
+      for [powerscale]"
+    - "Create Secret with template [testfiles/powerscale-templates/powerscale-secret-mtls-template.yaml]
+      name [isilon-creds] in namespace [${E2E_NS_POWERSCALE}] for [powerscale]"
     - "Apply custom resource [1]"
     - "Validate custom resource [1]"
     - "Validate [powerscale] driver from CR [1] is installed"
@@ -7022,17 +7595,22 @@
   steps:
     - "Given an environment with k8s or openshift, and CSM operator installed"
     # Create both mTLS and non-mTLS StorageClasses (both use /ifs/data to ensure path exists)
-    - "Create StorageClass with template [testfiles/powerscale-templates/powerscale-storageclass-mtls-template.yaml] for [powerscale]"
-    - "Create StorageClass with template [testfiles/powerscale-templates/powerscale-storageclass-non-mtls-template.yaml] for [powerscale]"
-    - "Create Secret with template [testfiles/powerscale-templates/powerscale-secret-mtls-template.yaml] name [isilon-creds] in namespace [${E2E_NS_POWERSCALE}] for [powerscale]"
+    - "Create StorageClass with template [testfiles/powerscale-templates/powerscale-storageclass-mtls-template.yaml]
+      for [powerscale]"
+    - "Create StorageClass with template [testfiles/powerscale-templates/powerscale-storageclass-non-mtls-template.yaml]
+      for [powerscale]"
+    - "Create Secret with template [testfiles/powerscale-templates/powerscale-secret-mtls-template.yaml]
+      name [isilon-creds] in namespace [${E2E_NS_POWERSCALE}] for [powerscale]"
     - "Apply custom resource [1]"
     - "Validate custom resource [1]"
     - "Validate [powerscale] driver from CR [1] is installed"
     # Test that non-mTLS StorageClass still works
-    - "Create resource with template [testfiles/powerscale-templates/powerscale-pvc-non-mtls-template.yaml] in namespace [${E2E_NS_POWERSCALE}]"
+    - "Create resource with template [testfiles/powerscale-templates/powerscale-pvc-non-mtls-template.yaml]
+      in namespace [${E2E_NS_POWERSCALE}]"
     - "Validate non-mTLS PVC is bound in namespace [${E2E_NS_POWERSCALE}]"
     # Cleanup
-    - "Delete resource [testfiles/powerscale-templates/powerscale-pvc-non-mtls-template.yaml] in namespace [${E2E_NS_POWERSCALE}]"
+    - "Delete resource [testfiles/powerscale-templates/powerscale-pvc-non-mtls-template.yaml]
+      in namespace [${E2E_NS_POWERSCALE}]"
     - "Enable forceRemoveDriver on CR [1]"
     - "Delete custom resource [1]"
     - "Validate [powerscale] driver from CR [1] is not installed"
@@ -7048,25 +7626,31 @@
   steps:
     - "Given an environment with k8s or openshift, and CSM operator installed"
     # Phase 1: Install driver without mTLS environment variables
-    - "Create StorageClass with template [testfiles/powerscale-templates/powerscale-storageclass-template.yaml] for [powerscale]"
-    - "Create Secret with template [testfiles/powerscale-templates/powerscale-secret-template.yaml] name [isilon-creds] in namespace [${E2E_NS_POWERSCALE}] for [powerscale]"
+    - "Create StorageClass with template [testfiles/powerscale-templates/powerscale-storageclass-template.yaml]
+      for [powerscale]"
+    - "Create Secret with template [testfiles/powerscale-templates/powerscale-secret-template.yaml]
+      name [isilon-creds] in namespace [${E2E_NS_POWERSCALE}] for [powerscale]"
     - "Apply custom resource [1]"
     - "Validate custom resource [1]"
     - "Validate [powerscale] driver from CR [1] is installed"
     # Phase 2: Upgrade to mTLS by updating secret and applying mTLS CR
-    - "Update Secret with template [testfiles/powerscale-templates/powerscale-secret-mtls-template.yaml] name [isilon-creds] in namespace [${E2E_NS_POWERSCALE}] for [powerscale]"
+    - "Update Secret with template [testfiles/powerscale-templates/powerscale-secret-mtls-template.yaml]
+      name [isilon-creds] in namespace [${E2E_NS_POWERSCALE}] for [powerscale]"
     - "Apply custom resource [2]"
     - "Validate custom resource [2]"
     - "Validate [powerscale] driver from CR [2] is installed"
     - "Validate mTLS environment variables are set for resource [2]"
     # Phase 3: Test mTLS mount after upgrade
-    - "Create StorageClass with template [testfiles/powerscale-templates/powerscale-storageclass-mtls-template.yaml] for [powerscale]"
-    - "Create resource with template [testfiles/powerscale-templates/powerscale-pod-mtls-template.yaml] in namespace [${E2E_NS_POWERSCALE}]"
+    - "Create StorageClass with template [testfiles/powerscale-templates/powerscale-storageclass-mtls-template.yaml]
+      for [powerscale]"
+    - "Create resource with template [testfiles/powerscale-templates/powerscale-pod-mtls-template.yaml]
+      in namespace [${E2E_NS_POWERSCALE}]"
     - "Validate PVC [pscale-pvc-mtls] is bound in namespace [${E2E_NS_POWERSCALE}]"
     - "Validate Pod [pscale-pod-mtls] is running in namespace [${E2E_NS_POWERSCALE}]"
     - "Validate mTLS mount in Pod [pscale-pod-mtls] in namespace [${E2E_NS_POWERSCALE}]"
     # Cleanup
-    - "Delete resource [testfiles/powerscale-templates/powerscale-pod-mtls-template.yaml] in namespace [${E2E_NS_POWERSCALE}]"
+    - "Delete resource [testfiles/powerscale-templates/powerscale-pod-mtls-template.yaml]
+      in namespace [${E2E_NS_POWERSCALE}]"
     - "Enable forceRemoveDriver on CR [2]"
     - "Delete custom resource [2]"
     - "Validate [powerscale] driver from CR [2] is not installed"
@@ -7168,15 +7752,21 @@
     - "powermax-alerts"
   steps:
     - "Given an environment with k8s or openshift, and CSM operator installed"
-    - "Create StorageClass with template [testfiles/powermax-templates/powermax-storageclass-template.yaml] for [powermax]"
+    - "Create StorageClass with template [testfiles/powermax-templates/powermax-storageclass-template.yaml]
+      for [powermax]"
     - "Set up reverse proxy tls secret namespace [${E2E_NS_POWERMAX}]"
-    - "Create resource with template [testfiles/powermax-templates/powermax-secret-template.yaml] for [powermaxCreds]"
-    - "Create ConfigMap with template [testfiles/powermax-templates/powermax_reverse_proxy_config.yaml] name [powermax-reverseproxy-config] in namespace [${E2E_NS_POWERMAX}] for [powermaxAuthSidecar]"
-    - "Create resource with template [testfiles/powermax-templates/powermax-array-config.yaml] for [powermaxArrayConfig]"
-    - "Set [common] env [X_CSI_K8S_CLUSTER_PREFIX] from env [POWERMAX_CLUSTER_PREFIX] in resource [1]"
+    - "Create resource with template [testfiles/powermax-templates/powermax-secret-template.yaml]
+      for [powermaxCreds]"
+    - "Create ConfigMap with template [testfiles/powermax-templates/powermax_reverse_proxy_config.yaml]
+      name [powermax-reverseproxy-config] in namespace [${E2E_NS_POWERMAX}] for [powermaxAuthSidecar]"
+    - "Create resource with template [testfiles/powermax-templates/powermax-array-config.yaml]
+      for [powermaxArrayConfig]"
+    - "Set [common] env [X_CSI_K8S_CLUSTER_PREFIX] from env [POWERMAX_CLUSTER_PREFIX]
+      in resource [1]"
     - "Apply custom resource [1]"
     - "Validate [powermax] driver metrics PrometheusRule is created for resource [1]"
-    - "Validate [powermax] driver metrics PrometheusRule contains alert [PowerMaxCreateVolumeFailure] for resource [1]"
+    - "Validate [powermax] driver metrics PrometheusRule contains alert [PowerMaxCreateVolumeFailure]
+      for resource [1]"
     - "Enable forceRemoveDriver on CR [1]"
     - "Delete custom resource [1]"
     - "Validate [powermax] driver from CR [1] is not installed"
@@ -7190,12 +7780,17 @@
     - "powermax-alerts"
   steps:
     - "Given an environment with k8s or openshift, and CSM operator installed"
-    - "Create StorageClass with template [testfiles/powermax-templates/powermax-storageclass-template.yaml] for [powermax]"
+    - "Create StorageClass with template [testfiles/powermax-templates/powermax-storageclass-template.yaml]
+      for [powermax]"
     - "Set up reverse proxy tls secret namespace [${E2E_NS_POWERMAX}]"
-    - "Create resource with template [testfiles/powermax-templates/powermax-secret-template.yaml] for [powermaxCreds]"
-    - "Create ConfigMap with template [testfiles/powermax-templates/powermax_reverse_proxy_config.yaml] name [powermax-reverseproxy-config] in namespace [${E2E_NS_POWERMAX}] for [powermaxAuthSidecar]"
-    - "Create resource with template [testfiles/powermax-templates/powermax-array-config.yaml] for [powermaxArrayConfig]"
-    - "Set [common] env [X_CSI_K8S_CLUSTER_PREFIX] from env [POWERMAX_CLUSTER_PREFIX] in resource [1]"
+    - "Create resource with template [testfiles/powermax-templates/powermax-secret-template.yaml]
+      for [powermaxCreds]"
+    - "Create ConfigMap with template [testfiles/powermax-templates/powermax_reverse_proxy_config.yaml]
+      name [powermax-reverseproxy-config] in namespace [${E2E_NS_POWERMAX}] for [powermaxAuthSidecar]"
+    - "Create resource with template [testfiles/powermax-templates/powermax-array-config.yaml]
+      for [powermaxArrayConfig]"
+    - "Set [common] env [X_CSI_K8S_CLUSTER_PREFIX] from env [POWERMAX_CLUSTER_PREFIX]
+      in resource [1]"
     - "Apply custom resource [1]"
     - "Validate [powermax] driver metrics PrometheusRule is created for resource [1]"
     - "Disable [prometheusRule] in CR [1]"
@@ -7214,16 +7809,22 @@
     - "replication-alerts"
   steps:
     - "Given an environment with k8s or openshift, and CSM operator installed"
-    - "Create StorageClass with template [testfiles/powermax-templates/powermax-storageclass-template.yaml] for [powermax]"
+    - "Create StorageClass with template [testfiles/powermax-templates/powermax-storageclass-template.yaml]
+      for [powermax]"
     - "Set up reverse proxy tls secret namespace [${E2E_NS_POWERMAX}]"
-    - "Create resource with template [testfiles/powermax-templates/powermax-secret-template.yaml] for [powermaxCreds]"
-    - "Create ConfigMap with template [testfiles/powermax-templates/powermax_reverse_proxy_config.yaml] name [powermax-reverseproxy-config] in namespace [${E2E_NS_POWERMAX}] for [powermaxAuthSidecar]"
-    - "Create resource with template [testfiles/powermax-templates/powermax-array-config.yaml] for [powermaxArrayConfig]"
-    - "Set [common] env [X_CSI_K8S_CLUSTER_PREFIX] from env [POWERMAX_CLUSTER_PREFIX] in resource [1]"
+    - "Create resource with template [testfiles/powermax-templates/powermax-secret-template.yaml]
+      for [powermaxCreds]"
+    - "Create ConfigMap with template [testfiles/powermax-templates/powermax_reverse_proxy_config.yaml]
+      name [powermax-reverseproxy-config] in namespace [${E2E_NS_POWERMAX}] for [powermaxAuthSidecar]"
+    - "Create resource with template [testfiles/powermax-templates/powermax-array-config.yaml]
+      for [powermaxArrayConfig]"
+    - "Set [common] env [X_CSI_K8S_CLUSTER_PREFIX] from env [POWERMAX_CLUSTER_PREFIX]
+      in resource [1]"
     - "Apply custom resource [1]"
     - "Enable [replication] PrometheusRule in CR [1]"
     - "Validate [replication] PrometheusRule is created for resource [1]"
-    - "Validate [replication] PrometheusRule contains alert [CSMReplicationLagExceeded] for resource [1]"
+    - "Validate [replication] PrometheusRule contains alert [CSMReplicationLagExceeded]
+      for resource [1]"
     - "Enable forceRemoveDriver on CR [1]"
     - "Delete custom resource [1]"
     - "Validate [powermax] driver from CR [1] is not installed"
@@ -7238,12 +7839,17 @@
     - "replication-alerts"
   steps:
     - "Given an environment with k8s or openshift, and CSM operator installed"
-    - "Create StorageClass with template [testfiles/powermax-templates/powermax-storageclass-template.yaml] for [powermax]"
+    - "Create StorageClass with template [testfiles/powermax-templates/powermax-storageclass-template.yaml]
+      for [powermax]"
     - "Set up reverse proxy tls secret namespace [${E2E_NS_POWERMAX}]"
-    - "Create resource with template [testfiles/powermax-templates/powermax-secret-template.yaml] for [powermaxCreds]"
-    - "Create ConfigMap with template [testfiles/powermax-templates/powermax_reverse_proxy_config.yaml] name [powermax-reverseproxy-config] in namespace [${E2E_NS_POWERMAX}] for [powermaxAuthSidecar]"
-    - "Create resource with template [testfiles/powermax-templates/powermax-array-config.yaml] for [powermaxArrayConfig]"
-    - "Set [common] env [X_CSI_K8S_CLUSTER_PREFIX] from env [POWERMAX_CLUSTER_PREFIX] in resource [1]"
+    - "Create resource with template [testfiles/powermax-templates/powermax-secret-template.yaml]
+      for [powermaxCreds]"
+    - "Create ConfigMap with template [testfiles/powermax-templates/powermax_reverse_proxy_config.yaml]
+      name [powermax-reverseproxy-config] in namespace [${E2E_NS_POWERMAX}] for [powermaxAuthSidecar]"
+    - "Create resource with template [testfiles/powermax-templates/powermax-array-config.yaml]
+      for [powermaxArrayConfig]"
+    - "Set [common] env [X_CSI_K8S_CLUSTER_PREFIX] from env [POWERMAX_CLUSTER_PREFIX]
+      in resource [1]"
     - "Apply custom resource [1]"
     - "Enable [replication] PrometheusRule in CR [1]"
     - "Validate [replication] PrometheusRule is created for resource [1]"
@@ -7252,3 +7858,331 @@
     - "Enable forceRemoveDriver on CR [1]"
     - "Delete custom resource [1]"
     - "Validate [powermax] driver from CR [1] is not installed"
+
+# ---------------------------------------------------------------------------
+# authorization-boundary ValidatingAdmissionPolicy.
+# Opt-in only (exclusive tag "authorizationboundary"); run with:
+#   ./run-e2e-test.sh --add-tag=authorizationboundary
+# E2E must run in a NON-DEFAULT operator namespace so the templated operator-SA
+# exclusion matchCondition is exercised (set OPERATOR_NAMESPACE accordingly).
+# ---------------------------------------------------------------------------
+- scenario: "Authorization boundary policy denies a minimal-rights tenant (k8s)"
+  paths:
+    - "testfiles/authorization-boundary/storage_csm_authz_boundary.yaml"
+  tags:
+    - "authorizationboundary"
+  steps:
+    - "Given an environment with k8s or openshift, and CSM operator installed"
+    - "Install authorization-boundary policy"
+    - "Create minimal-rights tenant [test-user] in namespace [csm-authz-boundary-tenant]"
+    # the PoC principal (namespaced secrets + CSM editor only) is denied.
+    - "Apply custom resource [1] as user [system:serviceaccount:csm-authz-boundary-tenant:test-user]
+      is denied"
+    # nothing was provisioned in the tenant namespace by the denied attempt.
+    - "Validate no ContainerStorageModule resources in namespace [csm-authz-boundary-tenant]"
+    # an authorized principal (cluster-admin kubeconfig) is admitted, then
+    # the operator reconciles and the CR deletes cleanly (no finalizer deadlock).
+    - "Apply custom resource [1]"
+    - "Delete custom resource [1]"
+    - "Delete minimal-rights tenant [test-user] in namespace [csm-authz-boundary-tenant]"
+    - "Uninstall authorization-boundary policy"
+
+- scenario: "Authorization boundary policy denies a minimal-rights tenant (OpenShift)"
+  paths:
+    - "testfiles/authorization-boundary/storage_csm_authz_boundary.yaml"
+  tags:
+    - "authorizationboundary"
+  steps:
+    - "Given an OpenShift environment, and CSM operator installed"
+    - "Install authorization-boundary policy for OpenShift"
+    - "Create minimal-rights tenant [test-user] in namespace [csm-authz-boundary-tenant]"
+    - "Apply custom resource [1] as user [system:serviceaccount:csm-authz-boundary-tenant:test-user]
+      is denied"
+    - "Validate no ContainerStorageModule resources in namespace [csm-authz-boundary-tenant]"
+    - "Apply custom resource [1]"
+    - "Delete custom resource [1]"
+    - "Delete minimal-rights tenant [test-user] in namespace [csm-authz-boundary-tenant]"
+    - "Uninstall authorization-boundary policy"
+
+- scenario: "Authorization boundary policy denies a minimal-rights tenant changing
+    operator-managed annotations (k8s)"
+  paths:
+    - "testfiles/authorization-boundary/storage_csm_authz_boundary.yaml"
+  tags:
+    - "authorizationboundary"
+  steps:
+    - "Given an environment with k8s or openshift, and CSM operator installed"
+    - "Install authorization-boundary policy"
+    - "Create minimal-rights tenant [test-user] in namespace [csm-authz-boundary-tenant]"
+    # an authorized principal (cluster-admin kubeconfig) creates the CR.
+    - "Apply custom resource [1]"
+    # a metadata-only change is not spec-neutral for operator-managed annotations
+    # (PreUpgradeSnapshot + UpgradeRollbackEligible are turned into a spec write by the
+    # operator's own, policy-excluded, ServiceAccount), so the tenant is denied.
+    - "Annotate custom resource [1] with [storage.dell.com/UpgradeRollbackEligible=true]
+      as user [system:serviceaccount:csm-authz-boundary-tenant:test-user] is denied"
+    - "Annotate custom resource [1] with [storage.dell.com/PreUpgradeSnapshot=tenant-supplied]
+      as user [system:serviceaccount:csm-authz-boundary-tenant:test-user] is denied"
+    # annotations outside storage.dell.com/ are unaffected.
+    - "Annotate custom resource [1] with [example.com/owner=tenant] as user [system:serviceaccount:csm-authz-boundary-tenant:test-user]
+      succeeds"
+    - "Delete custom resource [1]"
+    - "Delete minimal-rights tenant [test-user] in namespace [csm-authz-boundary-tenant]"
+    - "Uninstall authorization-boundary policy"
+
+- scenario: "Authorization boundary policy denies a minimal-rights tenant changing
+    operator-managed annotations (OpenShift)"
+  paths:
+    - "testfiles/authorization-boundary/storage_csm_authz_boundary.yaml"
+  tags:
+    - "authorizationboundary"
+  steps:
+    - "Given an OpenShift environment, and CSM operator installed"
+    - "Install authorization-boundary policy for OpenShift"
+    - "Create minimal-rights tenant [test-user] in namespace [csm-authz-boundary-tenant]"
+    # an authorized principal (cluster-admin kubeconfig) creates the CR.
+    - "Apply custom resource [1]"
+    # a metadata-only change is not spec-neutral for operator-managed annotations
+    # (PreUpgradeSnapshot + UpgradeRollbackEligible are turned into a spec write by the
+    # operator's own, policy-excluded, ServiceAccount), so the tenant is denied.
+    - "Annotate custom resource [1] with [storage.dell.com/UpgradeRollbackEligible=true]
+      as user [system:serviceaccount:csm-authz-boundary-tenant:test-user] is denied"
+    - "Annotate custom resource [1] with [storage.dell.com/PreUpgradeSnapshot=tenant-supplied]
+      as user [system:serviceaccount:csm-authz-boundary-tenant:test-user] is denied"
+    # annotations outside storage.dell.com/ are unaffected.
+    - "Annotate custom resource [1] with [example.com/owner=tenant] as user [system:serviceaccount:csm-authz-boundary-tenant:test-user]
+      succeeds"
+    - "Delete custom resource [1]"
+    - "Delete minimal-rights tenant [test-user] in namespace [csm-authz-boundary-tenant]"
+    - "Uninstall authorization-boundary policy"
+
+# Principals and what the base policy requires of them. The policy requires a requester to hold
+# every right the CR confers on the driver ServiceAccount. For the PowerFlex CR used here that is
+# clusterrolebindings create, nodes patch and persistentvolumes create (required for every driver)
+# plus what the PowerFlex ClusterRole grants beyond them: CRD create/delete, namespaces create and
+# configmaps create/delete/patch.
+
+# A principal holding every required right is admitted.
+- scenario: "Authorization boundary policy admits a tenant holding every right the
+    CR confers (k8s)"
+  paths:
+    - "testfiles/authorization-boundary/storage_csm_authz_boundary.yaml"
+  tags:
+    - "authorizationboundary"
+  steps:
+    - "Given an environment with k8s or openshift, and CSM operator installed"
+    - "Install authorization-boundary policy"
+    - "Create required-rights tenant [test-user] in namespace [csm-authz-boundary-tenant]"
+    - "Apply custom resource [1] as user [system:serviceaccount:csm-authz-boundary-tenant:test-user]
+      succeeds"
+    - "Delete custom resource [1]"
+    - "Delete required-rights tenant [test-user] in namespace [csm-authz-boundary-tenant]"
+    - "Uninstall authorization-boundary policy"
+
+# A principal holding only the three original rights is denied: creating the CR would confer CRD,
+# namespace and configmap rights it does not hold.
+- scenario: "Authorization boundary policy denies a tenant holding only the three
+    original rights (k8s)"
+  paths:
+    - "testfiles/authorization-boundary/storage_csm_authz_boundary.yaml"
+  tags:
+    - "authorizationboundary"
+  steps:
+    - "Given an environment with k8s or openshift, and CSM operator installed"
+    - "Install authorization-boundary policy"
+    - "Create partial-rights tenant [test-user] in namespace [csm-authz-boundary-tenant]"
+    - "Apply custom resource [1] as user [system:serviceaccount:csm-authz-boundary-tenant:test-user]
+      is denied with message [CustomResourceDefinitions]"
+    - "Validate no ContainerStorageModule resources in namespace [csm-authz-boundary-tenant]"
+    - "Delete partial-rights tenant [test-user] in namespace [csm-authz-boundary-tenant]"
+    - "Uninstall authorization-boundary policy"
+
+# A tenant must not be able to change spec of an existing CR: that would bypass the check made when
+# it was created.
+- scenario: "Authorization boundary policy denies a minimal-rights tenant changing
+    spec of an existing CR (k8s)"
+  paths:
+    - "testfiles/authorization-boundary/storage_csm_authz_boundary.yaml"
+  tags:
+    - "authorizationboundary"
+  steps:
+    - "Given an environment with k8s or openshift, and CSM operator installed"
+    - "Install authorization-boundary policy"
+    - "Create minimal-rights tenant [test-user] in namespace [csm-authz-boundary-tenant]"
+    # an authorized principal (cluster-admin kubeconfig) creates the CR.
+    - "Apply custom resource [1]"
+    - "Patch custom resource [1] spec as user [system:serviceaccount:csm-authz-boundary-tenant:test-user]
+      is denied"
+    # an annotation outside storage.dell.com/ is not evaluated, so the denial above is about spec.
+    - "Annotate custom resource [1] with [example.com/owner=tenant] as user [system:serviceaccount:csm-authz-boundary-tenant:test-user]
+      succeeds"
+    - "Delete custom resource [1]"
+    - "Delete minimal-rights tenant [test-user] in namespace [csm-authz-boundary-tenant]"
+    - "Uninstall authorization-boundary policy"
+
+# OpenShift overlay policy, tested in isolation. The tenant holds every right the BASE policy
+# checks (clusterrolebindings create, nodes patch, persistentvolumes create) but not `use` on the
+# privileged SCC, so the base policy admits it and ONLY csm-authorization-boundary-ocp can deny it.
+# The assertions require that policy's name and message, so a denial by the base policy alone fails.
+# The positive control (same tenant after being granted the privileged SCC) proves the policy
+# is not simply denying everything. OpenShift clusters only: the scenarios start with the
+# OpenShift "Given" step and are SKIPPED, not failed, on a cluster without the security.openshift.io
+# API group.
+- scenario: "Authorization boundary OpenShift policy denies a tenant lacking the privileged
+    SCC (OpenShift)"
+  paths:
+    - "testfiles/authorization-boundary/storage_csm_authz_boundary.yaml"
+  tags:
+    - "authorizationboundary"
+  steps:
+    - "Given an OpenShift environment, and CSM operator installed"
+    - "Install authorization-boundary policy for OpenShift"
+    - "Create required-rights tenant [test-user] in namespace [csm-authz-boundary-tenant]"
+    - "Apply custom resource [1] as user [system:serviceaccount:csm-authz-boundary-tenant:test-user]
+      is denied by the OpenShift policy"
+    - "Validate no ContainerStorageModule resources in namespace [csm-authz-boundary-tenant]"
+    # positive control: with the privileged SCC the same principal is admitted.
+    - "Grant privileged SCC use to tenant [test-user] in namespace [csm-authz-boundary-tenant]"
+    - "Apply custom resource [1] as user [system:serviceaccount:csm-authz-boundary-tenant:test-user]
+      succeeds"
+    - "Delete custom resource [1]"
+    - "Delete required-rights tenant [test-user] in namespace [csm-authz-boundary-tenant]"
+    - "Uninstall authorization-boundary policy"
+
+- scenario: "Authorization boundary OpenShift policy denies a tenant lacking the privileged
+    SCC changing operator-managed annotations (OpenShift)"
+  paths:
+    - "testfiles/authorization-boundary/storage_csm_authz_boundary.yaml"
+  tags:
+    - "authorizationboundary"
+  steps:
+    - "Given an OpenShift environment, and CSM operator installed"
+    - "Install authorization-boundary policy for OpenShift"
+    - "Create required-rights tenant [test-user] in namespace [csm-authz-boundary-tenant]"
+    # an authorized principal (cluster-admin kubeconfig) creates the CR.
+    - "Apply custom resource [1]"
+    - "Annotate custom resource [1] with [storage.dell.com/UpgradeRollbackEligible=true]
+      as user [system:serviceaccount:csm-authz-boundary-tenant:test-user] is denied
+      by the OpenShift policy"
+    - "Annotate custom resource [1] with [storage.dell.com/PreUpgradeSnapshot=tenant-supplied]
+      as user [system:serviceaccount:csm-authz-boundary-tenant:test-user] is denied
+      by the OpenShift policy"
+    - "Delete custom resource [1]"
+    - "Delete required-rights tenant [test-user] in namespace [csm-authz-boundary-tenant]"
+    - "Uninstall authorization-boundary policy"
+
+# with the policy NOT installed (e.g. an OLM install where the admin skipped it),
+# the operator must surface a Warning Event on the CR so the missing protection is
+# never silent. The check runs at reconcile time (before prechecks), so unlike the
+# one-shot startup log line it is assertable regardless of operator start order.
+- scenario: "Authorization boundary policy absent raises a Warning event on the CR"
+  paths:
+    - "testfiles/authorization-boundary/storage_csm_authz_boundary.yaml"
+  tags:
+    - "authorizationboundary"
+  steps:
+    - "Given an environment with k8s or openshift, and CSM operator installed"
+    - "Uninstall authorization-boundary policy"
+    - "Create minimal-rights tenant [test-user] in namespace [csm-authz-boundary-tenant]"
+    - "Apply custom resource [1]"
+    - "Validate custom resource [1] event contains [authorization-boundary ValidatingAdmissionPolicy
+      is NOT installed]"
+    - "Delete custom resource [1]"
+    - "Delete minimal-rights tenant [test-user] in namespace [csm-authz-boundary-tenant]"
+
+- scenario: "PowerScale Zone-Aware Snapshot and Same-Zone Restore"
+  paths:
+    - "testfiles/storage_csm_powerscale_zone_snapshot.yaml"
+  tags:
+    - "powerscale"
+    - "zone-aware-snapshot"
+    - "zone-scoped"
+  steps:
+    - "Given an environment with k8s or openshift, and CSM operator installed"
+    - "Create Secret with template [testfiles/powerscale-templates/powerscale-secret-zone-aware-snapshot-template.yaml]
+      name [isilon-creds] in namespace [${E2E_NS_POWERSCALE}] for [powerscale]"
+    - "Apply custom resource [1]"
+    - "Validate custom resource [1]"
+    - "Validate [powerscale] driver from CR [1] is installed"
+    - "Run zone-aware snapshot workflow in namespace [${E2E_NS_POWERSCALE}] for zone [${POWERSCALE_ACCESS_ZONE}]"
+    - "Enable forceRemoveDriver on CR [1]"
+    - "Delete custom resource [1]"
+    - "Validate [powerscale] driver from CR [1] is not installed"
+
+- scenario: "PowerScale Zone-Aware Snapshot - Verify Cross-Zone Restore Rejection"
+  paths:
+    - "testfiles/storage_csm_powerscale_zone_snapshot.yaml"
+  tags:
+    - "powerscale"
+    - "zone-aware-snapshot"
+    - "zone-scoped"
+  steps:
+    - "Given an environment with k8s or openshift, and CSM operator installed"
+    - "Create Secret with template [testfiles/powerscale-templates/powerscale-secret-cross-zone-snapshot-template.yaml]
+      name [isilon-creds] in namespace [${E2E_NS_POWERSCALE}] for [powerscale]"
+    - "Apply custom resource [1]"
+    - "Validate custom resource [1]"
+    - "Validate [powerscale] driver from CR [1] is installed"
+    - "Run cross-zone restore rejection workflow in namespace [${E2E_NS_POWERSCALE}] for source zone [System] target zone [${POWERSCALE_ACCESS_ZONE}]"
+    - "Enable forceRemoveDriver on CR [1]"
+    - "Delete custom resource [1]"
+    - "Validate [powerscale] driver from CR [1] is not installed"
+
+- scenario: "PowerScale Zone-Aware Snapshot - Verify Snapshot Deletion"
+  paths:
+    - "testfiles/storage_csm_powerscale_zone_snapshot.yaml"
+  tags:
+    - "powerscale"
+    - "zone-aware-snapshot"
+    - "zone-scoped"
+  steps:
+    - "Given an environment with k8s or openshift, and CSM operator installed"
+    - "Create Secret with template [testfiles/powerscale-templates/powerscale-secret-zone-aware-snapshot-template.yaml]
+      name [isilon-creds] in namespace [${E2E_NS_POWERSCALE}] for [powerscale]"
+    - "Apply custom resource [1]"
+    - "Validate custom resource [1]"
+    - "Validate [powerscale] driver from CR [1] is installed"
+    - "Run zone-aware snapshot deletion workflow in namespace [${E2E_NS_POWERSCALE}] for zone [${POWERSCALE_ACCESS_ZONE}]"
+    - "Enable forceRemoveDriver on CR [1]"
+    - "Delete custom resource [1]"
+    - "Validate [powerscale] driver from CR [1] is not installed"
+
+- scenario: "PowerScale System Zone Snapshot and Restore"
+  paths:
+    - "testfiles/storage_csm_powerscale_zone_snapshot.yaml"
+  tags:
+    - "powerscale"
+    - "zone-aware-snapshot"
+    - "system-zone-snapshot"
+    - "zone-scoped"
+  steps:
+    - "Given an environment with k8s or openshift, and CSM operator installed"
+    - "Create Secret with template [testfiles/powerscale-templates/powerscale-secret-system-zone-snapshot-template.yaml]
+      name [isilon-creds] in namespace [${E2E_NS_POWERSCALE}] for [powerscale]"
+    - "Apply custom resource [1]"
+    - "Validate custom resource [1]"
+    - "Validate [powerscale] driver from CR [1] is installed"
+    - "Run zone-aware snapshot workflow in namespace [${E2E_NS_POWERSCALE}] for zone [System]"
+    - "Enable forceRemoveDriver on CR [1]"
+    - "Delete custom resource [1]"
+    - "Validate [powerscale] driver from CR [1] is not installed"
+
+- scenario: "PowerScale System Zone Snapshot - Verify Snapshot Deletion"
+  paths:
+    - "testfiles/storage_csm_powerscale_zone_snapshot.yaml"
+  tags:
+    - "powerscale"
+    - "zone-aware-snapshot"
+    - "system-zone-snapshot"
+    - "zone-scoped"
+  steps:
+    - "Given an environment with k8s or openshift, and CSM operator installed"
+    - "Create Secret with template [testfiles/powerscale-templates/powerscale-secret-system-zone-snapshot-template.yaml]
+      name [isilon-creds] in namespace [${E2E_NS_POWERSCALE}] for [powerscale]"
+    - "Apply custom resource [1]"
+    - "Validate custom resource [1]"
+    - "Validate [powerscale] driver from CR [1] is installed"
+    - "Run zone-aware snapshot deletion workflow in namespace [${E2E_NS_POWERSCALE}] for zone [System]"
+    - "Enable forceRemoveDriver on CR [1]"
+    - "Delete custom resource [1]"
+    - "Validate [powerscale] driver from CR [1] is not installed"

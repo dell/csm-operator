@@ -16,7 +16,7 @@ spec:
     dnsPolicy: ClusterFirstWithHostNet
     forceRemoveDriver: true
     common:
-      image: "quay.io/dell/container-storage-modules/csi-vxflexos:v2.18.1"
+      image: "quay.io/dell/container-storage-modules/csi-vxflexos:v2.19.0"
       imagePullPolicy: IfNotPresent
       envs:
         - name: X_CSI_VXFLEXOS_ENABLELISTVOLUMESNAPSHOT
@@ -36,7 +36,7 @@ spec:
       # sdc-monitor is disabled by default, due to high CPU usage
       - name: sdc-monitor
         enabled: false
-        image: quay.io/dell/storage/powerflex/sdc:5.0
+        image: quay.io/dell/storage/powerflex/sdc:5.2-2
         envs:
           - name: HOST_PID
             value: "1"
@@ -113,7 +113,7 @@ spec:
       #   operator: "Exists"
       #   effect: "NoSchedule"
     initContainers:
-      - image: quay.io/dell/storage/powerflex/sdc:5.0
+      - image: quay.io/dell/storage/powerflex/sdc:5.2-2
         imagePullPolicy: IfNotPresent
         name: sdc
         envs:
@@ -122,7 +122,7 @@ spec:
     - name: observability
       # enabled: Enable/Disable observability
       enabled: true
-      configVersion: v1.16.1
+      configVersion: v1.17.0
       components:
         - name: otel-collector
           # enabled: Enable/Disable OpenTelemetry Collector
@@ -153,7 +153,7 @@ spec:
           # enabled: Enable/Disable PowerFlex metrics
           enabled: true
           # image: Defines PowerFlex metrics image. This shouldn't be changed
-          image: quay.io/dell/container-storage-modules/csm-metrics-powerflex:v1.16.1
+          image: quay.io/dell/container-storage-modules/csm-metrics-powerflex:v1.17.0
           envs:
             # POWERFLEX_MAX_CONCURRENT_QUERIES: set the default max concurrent queries to PowerFlex
             # Allowed values: int
@@ -220,7 +220,7 @@ spec:
       enabled: false
       components:
         - name: karavi-authorization-proxy
-          image: quay.io/dell/container-storage-modules/csm-authorization-sidecar:v2.6.2
+          image: quay.io/dell/container-storage-modules/csm-authorization:v2.7.0
           envs:
             # proxyHost: hostname of the csm-authorization server
             - name: "PROXY_HOST"

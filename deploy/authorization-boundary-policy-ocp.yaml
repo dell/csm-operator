@@ -1,0 +1,174 @@
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: csm-authorization-boundary-ocp.storage.dell.com
+spec:
+  failurePolicy: Fail
+  matchConditions:
+    - expression: request.userInfo.username != 'system:serviceaccount:dell-csm-operator:dell-csm-operator-manager-service-account'
+      name: exclude-operator-sa
+    - expression: request.operation == 'CREATE' || (oldObject != null && (oldObject.spec
+        != object.spec || (has(object.metadata.annotations) && object.metadata.annotations.exists(k,
+        k.startsWith('storage.dell.com/') && !(has(oldObject.metadata.annotations)
+        && k in oldObject.metadata.annotations && oldObject.metadata.annotations[k]
+        == object.metadata.annotations[k]))) || (has(oldObject.metadata.annotations)
+        && oldObject.metadata.annotations.exists(k, k.startsWith('storage.dell.com/')
+        && !(has(object.metadata.annotations) && k in object.metadata.annotations)))))
+      name: create-or-spec-change
+  matchConstraints:
+    resourceRules:
+      - apiGroups:
+          - storage.dell.com
+        apiVersions:
+          - v1
+        operations:
+          - CREATE
+          - UPDATE
+        resources:
+          - containerstoragemodules
+  validations:
+    - expression: authorizer.group('security.openshift.io').resource('securitycontextconstraints').name('privileged').check('use').allowed()
+      message: requester may not use the privileged SCC; CSM node DaemonSets require
+        it (cluster-admin-equivalent operation)
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: csm-authorization-boundary.storage.dell.com
+spec:
+  failurePolicy: Fail
+  matchConditions:
+    - expression: request.userInfo.username != 'system:serviceaccount:dell-csm-operator:dell-csm-operator-manager-service-account'
+      name: exclude-operator-sa
+    - expression: request.operation == 'CREATE' || (oldObject != null && (oldObject.spec
+        != object.spec || (has(object.metadata.annotations) && object.metadata.annotations.exists(k,
+        k.startsWith('storage.dell.com/') && !(has(oldObject.metadata.annotations)
+        && k in oldObject.metadata.annotations && oldObject.metadata.annotations[k]
+        == object.metadata.annotations[k]))) || (has(oldObject.metadata.annotations)
+        && oldObject.metadata.annotations.exists(k, k.startsWith('storage.dell.com/')
+        && !(has(object.metadata.annotations) && k in object.metadata.annotations)))))
+      name: create-or-spec-change
+  matchConstraints:
+    resourceRules:
+      - apiGroups:
+          - storage.dell.com
+        apiVersions:
+          - v1
+        operations:
+          - CREATE
+          - UPDATE
+        resources:
+          - containerstoragemodules
+  validations:
+    - expression: authorizer.group('rbac.authorization.k8s.io').resource('clusterrolebindings').check('create').allowed()
+      message: requester may not create ClusterRoleBindings; creating a ContainerStorageModule
+        provisions cluster-scoped RBAC (cluster-admin-equivalent operation)
+    - expression: authorizer.group('').resource('nodes').check('patch').allowed()
+      message: requester may not patch nodes; a ContainerStorageModule grants node
+        patch/update to driver ServiceAccounts
+    - expression: authorizer.group('').resource('persistentvolumes').check('create').allowed()
+      message: requester may not create persistentvolumes; a ContainerStorageModule
+        grants PV create/delete to driver ServiceAccounts
+    - expression: "!(variables.drv in ['powerflex', 'vxflexos', 'powermax', 'isilon',
+        'powerscale', 'powerstore', 'unity']) || authorizer.group('apiextensions.k8s.io').resource('customresourcedefinitions').check('create').allowed()"
+      message: requester may not create CustomResourceDefinitions; the driver ServiceAccount
+        is granted it
+    - expression: "!(variables.drv in ['powerflex', 'vxflexos', 'powermax', 'isilon',
+        'powerscale', 'powerstore', 'unity']) || authorizer.group('apiextensions.k8s.io').resource('customresourcedefinitions').check('delete').allowed()"
+      message: requester may not delete CustomResourceDefinitions; the driver ServiceAccount
+        is granted it
+    - expression: "!(variables.drv in ['powerflex', 'vxflexos', 'powermax', 'isilon',
+        'powerscale', 'powerstore']) || authorizer.group('').resource('namespaces').check('create').allowed()"
+      message: requester may not create namespaces; the driver ServiceAccount is granted
+        it
+    - expression: "!(variables.drv in ['powerflex', 'vxflexos']) || authorizer.group('').resource('configmaps').check('create').allowed()"
+      message: requester may not create configmaps; the PowerFlex ServiceAccount is
+        granted it
+    - expression: "!(variables.drv in ['powerflex', 'vxflexos']) || authorizer.group('').resource('configmaps').check('delete').allowed()"
+      message: requester may not delete configmaps; the PowerFlex ServiceAccount is
+        granted it
+    - expression: "!(variables.drv in ['powerflex', 'vxflexos']) || authorizer.group('').resource('configmaps').check('patch').allowed()"
+      message: requester may not patch configmaps; the PowerFlex ServiceAccount is
+        granted it
+    - expression: variables.drv != 'cosi' || authorizer.group('').resource('secrets').check('create').allowed()
+      message: requester may not create secrets; the COSI ServiceAccount is granted
+        it
+    - expression: variables.drv != 'cosi' || authorizer.group('').resource('secrets').check('delete').allowed()
+      message: requester may not delete secrets; the COSI ServiceAccount is granted
+        it
+    - expression: variables.drv != 'cosi' || authorizer.group('').resource('secrets').check('update').allowed()
+      message: requester may not update secrets; the COSI ServiceAccount is granted
+        it
+    - expression: "!variables.certMgr || authorizer.group('').resource('secrets').check('get').allowed()"
+      message: requester may not get secrets; the cert-manager ServiceAccounts provisioned
+        by the authorization or observability module are granted it
+    - expression: "!variables.certMgr || authorizer.group('').resource('secrets').check('list').allowed()"
+      message: requester may not list secrets; the cert-manager ServiceAccounts provisioned
+        by the authorization or observability module are granted it
+    - expression: "!variables.certMgr || authorizer.group('').resource('secrets').check('create').allowed()"
+      message: requester may not create secrets; the cert-manager ServiceAccounts
+        provisioned by the authorization or observability module are granted it
+    - expression: "!variables.certMgr || authorizer.group('').resource('secrets').check('update').allowed()"
+      message: requester may not update secrets; the cert-manager ServiceAccounts
+        provisioned by the authorization or observability module are granted it
+    - expression: "!variables.certMgr || authorizer.group('').resource('pods').check('create').allowed()"
+      message: requester may not create pods; the cert-manager ServiceAccounts provisioned
+        by the authorization or observability module are granted it
+    - expression: "!variables.certMgr || authorizer.group('apiextensions.k8s.io').resource('customresourcedefinitions').check('update').allowed()"
+      message: requester may not update customresourcedefinitions; the cert-manager
+        ServiceAccounts provisioned by the authorization or observability module are
+        granted it
+    - expression: "!variables.certMgr || authorizer.group('admissionregistration.k8s.io').resource('validatingwebhookconfigurations').check('update').allowed()"
+      message: requester may not update validatingwebhookconfigurations; the cert-manager
+        ServiceAccounts provisioned by the authorization or observability module are
+        granted it
+    - expression: "!variables.certMgr || authorizer.group('admissionregistration.k8s.io').resource('mutatingwebhookconfigurations').check('update').allowed()"
+      message: requester may not update mutatingwebhookconfigurations; the cert-manager
+        ServiceAccounts provisioned by the authorization or observability module are
+        granted it
+    - expression: "!variables.certMgr || authorizer.group('apiregistration.k8s.io').resource('apiservices').check('update').allowed()"
+      message: requester may not update apiservices; the cert-manager ServiceAccounts
+        provisioned by the authorization or observability module are granted it
+    - expression: "!variables.certMgr || authorizer.group('certificates.k8s.io').resource('certificatesigningrequests').check('update').allowed()"
+      message: requester may not update certificatesigningrequests; the cert-manager
+        ServiceAccounts provisioned by the authorization or observability module are
+        granted it
+    - expression: "!variables.authSrv || authorizer.group('').resource('configmaps').check('create').allowed()"
+      message: requester may not create configmaps; the authorization proxy server
+        module grants it to its ServiceAccounts
+    - expression: "!variables.authSrv || authorizer.group('').resource('configmaps').check('update').allowed()"
+      message: requester may not update configmaps; the authorization proxy server
+        module grants it to its ServiceAccounts
+    - expression: "!variables.authSrv || authorizer.group('apps').resource('deployments').check('create').allowed()"
+      message: requester may not create deployments; the authorization proxy server
+        module grants it to its ServiceAccounts
+  variables:
+    - expression: "has(object.spec.driver) && has(object.spec.driver.csiDriverType)
+        ? string(object.spec.driver.csiDriverType) : ''"
+      name: drv
+    - expression: has(object.spec.modules) && object.spec.modules.exists(m, has(m.name)
+        && m.name == 'authorization-proxy-server' && (!has(m.enabled) || m.enabled))
+      name: authSrv
+    - expression: variables.authSrv || (has(object.spec.modules) && object.spec.modules.exists(m,
+        has(m.name) && m.name == 'observability' && (!has(m.enabled) || m.enabled)
+        && has(m.components) && m.components.exists(c, has(c.name) && c.name == 'cert-manager'
+        && (!has(c.enabled) || c.enabled))))
+      name: certMgr
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: csm-authorization-boundary-binding.storage.dell.com
+spec:
+  policyName: csm-authorization-boundary.storage.dell.com
+  validationActions:
+    - Deny
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: csm-authorization-boundary-ocp-binding.storage.dell.com
+spec:
+  policyName: csm-authorization-boundary-ocp.storage.dell.com
+  validationActions:
+    - Deny

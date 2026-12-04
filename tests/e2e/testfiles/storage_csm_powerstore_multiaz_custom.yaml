@@ -1,0 +1,48 @@
+# Copyright © 2025 Dell Inc. or its subsidiaries. All Rights Reserved.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#      http://www.apache.org/licenses/LICENSE-2.0
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# BR-88942: PowerStore Multi-AZ with Single StorageClass
+# Scenario S2 — Custom zone topology key (topology.example.com/zone) and
+# custom capacity-poll interval (2m) set in the CR.
+# Verifies that non-default user-supplied values flow through correctly and
+# that the operator does not silently override them with defaults.
+apiVersion: storage.dell.com/v1
+kind: ContainerStorageModule
+metadata:
+  name: powerstore
+  namespace: ${E2E_NS_POWERSTORE}
+spec:
+  version: ${CSM_VERSION_LATEST}
+  driver:
+    csiDriverType: "powerstore"
+    authSecret: powerstore-config
+    replicas: 2
+    dnsPolicy: ClusterFirstWithHostNet
+    forceRemoveDriver: true
+    common:
+      imagePullPolicy: Always
+      envs:
+        - name: X_CSI_POWERSTORE_SKIP_CERTIFICATE_VALIDATION
+          value: "true"
+    controller:
+      envs:
+        # DEP-B: custom topology key — must propagate verbatim to controller.
+        - name: X_CSI_POWERSTORE_ZONE_TOPOLOGY_KEY
+          value: "topology.example.com/zone"
+        # DEP-A: custom capacity-poll interval — must propagate verbatim.
+        - name: X_CSI_CAPACITY_POLL_INTERVAL
+          value: "2m"
+    node:
+      envs:
+        # DEP-B: custom topology key — must propagate verbatim to node.
+        - name: X_CSI_POWERSTORE_ZONE_TOPOLOGY_KEY
+          value: "topology.example.com/zone"

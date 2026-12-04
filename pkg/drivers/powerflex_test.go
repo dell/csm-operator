@@ -182,7 +182,7 @@ var (
 				Spec: csmv1.ContainerStorageModuleSpec{
 					Driver: csmv1.Driver{
 						CSIDriverSpec: &csmv1.CSIDriverSpec{
-							StorageCapacity: true,
+							StorageCapacity: boolPtr(true),
 						},
 					},
 				},
@@ -197,7 +197,7 @@ var (
 				Spec: csmv1.ContainerStorageModuleSpec{
 					Driver: csmv1.Driver{
 						CSIDriverSpec: &csmv1.CSIDriverSpec{
-							StorageCapacity: false,
+							StorageCapacity: boolPtr(false),
 						},
 					},
 				},

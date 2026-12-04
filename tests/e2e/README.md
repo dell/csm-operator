@@ -440,6 +440,19 @@ Steps are retried every 10 seconds within their timeout window. If a step doesn'
 
 Some scenarios test the `spec.customRegistry` feature, which overrides image registries in driver/module CRs. These scenarios require that the referenced images actually exist in the custom registry.
 
+## Skip-Upgrade Tests
+
+Scenarios tagged `skip-upgrade` cover upgrades from a CSM release that is at or above the skip-upgrade floor (`upgradePolicy.skipUpgradeFloor` in `operatorconfig/common/csm-releases.yaml`, CSM v1.16.0) but older than the operator's N-2 window. Such upgrades are allowed, never snapshotted, and never rolled back; sources below the floor are rejected with guidance to upgrade to the floor first. Run them with `./run-e2e-test.sh --add-tag=skip-upgrade` (add a platform flag such as `--unity` to limit the platform).
+
+The operator no longer carries the images or configuration of releases outside the window, so these scenarios install the current release and then rewrite the CR annotations to look like an older operator deployed it at a given CSM release:
+
+- `Simulate upgrade from CSM [<version>] with config version [<config>] on CR [<n>]` seeds the source release and triggers a reconcile. The previously applied configuration annotation is seeded with the full live CR (as an older operator would have stored it) with only `spec.version` set to the source release.
+- `Simulate auto-upgrade from CSM [<version>] with config version [<config>] on CR [<n>]` does the same and also sets `spec.version` to the old release and `spec.upgrade` to `auto`.
+- `Validate no pre-upgrade snapshot on CR [<n>]`, `Validate skip upgrade completed on CR [<n>]` and `Validate skip upgrade was not rolled back on CR [<n>]` check the outcome. `Validate skip upgrade completed` requires evidence that the upgrade ran: `spec.version`, the `CSMVersion` and `CSMOperatorConfigVersion` annotations and the previously applied version must all be at the current release, in addition to state `Succeeded`, no snapshot and no rollback marker. A freshly spoofed CR the operator has not reconciled yet looks identical to a completed one otherwise.
+- `Validate event containing [<text>] on CR [<n>]` and `Validate no event containing [<text>] on CR [<n>]` check the events recorded for the CR.
+
+This does not replace a test that installs an older operator release, deploys a CR with it, upgrades the operator and then upgrades the CR.
+
 ## Dynamic Version Resolution
 
 Version strings in scenario steps are resolved automatically from

@@ -268,7 +268,7 @@ func csmWithPowerstore(driver csmv1.DriverType, version string) csmv1.ContainerS
 	}
 
 	if res.Spec.Driver.CSIDriverSpec != nil {
-		res.Spec.Driver.CSIDriverSpec.StorageCapacity = true
+		res.Spec.Driver.CSIDriverSpec.StorageCapacity = boolPtr(true)
 	}
 
 	return res
@@ -327,7 +327,7 @@ func csmWithPowermax(driver csmv1.DriverType, version string) csmv1.ContainerSto
 
 	// Add CSI Driver specific fields
 	if res.Spec.Driver.CSIDriverSpec != nil {
-		res.Spec.Driver.CSIDriverSpec.StorageCapacity = true
+		res.Spec.Driver.CSIDriverSpec.StorageCapacity = boolPtr(true)
 	}
 
 	// Add reverseproxy module
@@ -454,7 +454,7 @@ func csmWithPowerScale(driver csmv1.DriverType, version string) csmv1.ContainerS
 	}
 
 	if res.Spec.Driver.CSIDriverSpec != nil {
-		res.Spec.Driver.CSIDriverSpec.StorageCapacity = true
+		res.Spec.Driver.CSIDriverSpec.StorageCapacity = boolPtr(true)
 	}
 
 	// Add sidecars to trigger code in controller
@@ -539,7 +539,7 @@ func csmWithUnity(driver csmv1.DriverType, version string, certProvided bool) cs
 		res.Spec.Driver.Controller.Envs = []corev1.EnvVar{healthMonitor}
 	}
 	if res.Spec.Driver.CSIDriverSpec != nil {
-		res.Spec.Driver.CSIDriverSpec.StorageCapacity = true
+		res.Spec.Driver.CSIDriverSpec.StorageCapacity = boolPtr(true)
 	}
 
 	return res
@@ -585,8 +585,10 @@ func csmWithUnityInvalidValue(driver csmv1.DriverType, version string) csmv1.Con
 		res.Spec.Driver.Controller.Envs = []corev1.EnvVar{healthMonitor}
 	}
 	if res.Spec.Driver.CSIDriverSpec != nil {
-		res.Spec.Driver.CSIDriverSpec.StorageCapacity = true
+		res.Spec.Driver.CSIDriverSpec.StorageCapacity = boolPtr(true)
 	}
 
 	return res
 }
+
+func boolPtr(v bool) *bool { return &v }

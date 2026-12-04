@@ -28,22 +28,22 @@ import (
 
 // ConfigVersions used for all unit tests
 const (
-	PFlexConfigVersion         string = "v2.18.0"
-	DowngradeConfigVersion     string = "v2.17.0"
-	ConfigVersion              string = "v2.18.0"
-	UpgradeConfigVersion       string = "v2.16.0"
-	JumpUpgradeConfigVersion   string = "v2.16.0"
-	JumpDowngradeConfigVersion string = "v2.16.1"
+	PFlexConfigVersion         string = "v2.19.0"
+	DowngradeConfigVersion     string = "v2.18.0"
+	ConfigVersion              string = "v2.19.0"
+	UpgradeConfigVersion       string = "v2.18.0"
+	JumpUpgradeConfigVersion   string = "v2.17.0"
+	JumpDowngradeConfigVersion string = "v2.17.0"
 	OldConfigVersion           string = "v2.2.0"
 	BadConfigVersion           string = "v0"
-	PStoreConfigVersion        string = "v2.18.0"
-	UnityConfigVersion         string = "v2.18.0"
-	PScaleConfigVersion        string = "v2.18.0"
-	PmaxConfigVersion          string = "v2.18.0"
-	AuthServerConfigVersion    string = "v2.6.0"
-	CosiConfigVersion          string = "v1.2.0"
+	PStoreConfigVersion        string = "v2.19.0"
+	UnityConfigVersion         string = "v2.19.0"
+	PScaleConfigVersion        string = "v2.19.0"
+	PmaxConfigVersion          string = "v2.19.0"
+	AuthServerConfigVersion    string = "v2.7.0"
+	CosiConfigVersion          string = "v1.3.0"
 	InvalidCSMVersion          string = "v1.10.0"
-	CSMVersion                 string = "v1.18.3"
+	CSMVersion                 string = "v1.19.0"
 )
 
 // StorageKey is used to store a runtime object. It's used for both clientgo client and controller runtime client

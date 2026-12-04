@@ -1,0 +1,62 @@
+#
+#
+# Copyright © 2026 Dell Inc. or its subsidiaries. All Rights Reserved.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#      http://www.apache.org/licenses/LICENSE-2.0
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+#
+#
+
+# Authorization proxy server CR whose roleService image is outside the image
+# allowlist. The operator must reject it in PreChecks and never deploy the
+# authorization services, which run with cluster-wide RBAC.
+#
+# spec.version is intentionally not set: the CRD forbids authorization proxy-server
+# image overrides when spec.version (or spec.driver.configVersion) is set, which would
+# reject this CR at admission before the operator's allowlist could be exercised. The
+# version is given through the module configVersion instead, so the CR is admitted and
+# the allowlist in PreChecks is the check that rejects it. Any supported proxy-server
+# config version works here, because the allowlist rejects the CR before it is used.
+apiVersion: storage.dell.com/v1
+kind: ContainerStorageModule
+metadata:
+  name: authorization
+  namespace: ${E2E_NS_AUTH}
+spec:
+  modules:
+    - name: authorization-proxy-server
+      enabled: true
+      configVersion: "v2.7.0"
+      forceRemoveModule: true
+      components:
+        - name: nginx-gateway-fabric
+          enabled: true
+        - name: cert-manager
+          enabled: true
+        - name: proxy-server
+          enabled: true
+          proxyService: quay.io/dell/container-storage-modules/csm-authorization-proxy:nightly
+          tenantService: quay.io/dell/container-storage-modules/csm-authorization-tenant:nightly
+          # not in the allowlist
+          roleService: attacker.example.com/csm-authorization-role:nightly
+          storageService: quay.io/dell/container-storage-modules/csm-authorization-storage:nightly
+          authorizationController: quay.io/dell/container-storage-modules/csm-authorization-controller:nightly
+          hostname: "csm-authorization.com"
+          gateway:
+            gatewayClassName: nginx
+        - name: redis
+          redisUsername: "e2e-test"
+          redisPassword: "e2e-test"
+          redisName: redis-csm
+          sentinel: sentinel
+          redisReplicas: 5
+        - name: storage-system-credentials
+          secrets:
+            - secret-1

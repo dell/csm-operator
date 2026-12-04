@@ -21,6 +21,7 @@ import (
 
 	csmv1 "github.com/dell/csm-operator/api/v1"
 	"github.com/dell/csm-operator/pkg/constants"
+	"github.com/dell/csm-operator/pkg/operatorutils"
 	shared "github.com/dell/csm-operator/tests/sharedutil"
 	"github.com/dell/csm-operator/tests/sharedutil/crclient"
 	"github.com/stretchr/testify/assert"
@@ -878,7 +879,7 @@ func TestModifyPowerScaleCRStorageCapacity(t *testing.T) {
 			name: "CSIDriverSpec present with StorageCapacity true: should output true",
 			cr: func() csmv1.ContainerStorageModule {
 				res := csmForPowerScale()
-				res.Spec.Driver.CSIDriverSpec = &csmv1.CSIDriverSpec{StorageCapacity: true}
+				res.Spec.Driver.CSIDriverSpec = &csmv1.CSIDriverSpec{StorageCapacity: boolPtr(true)}
 				return res
 			}(),
 			expectedCapacity: "true",
@@ -887,7 +888,16 @@ func TestModifyPowerScaleCRStorageCapacity(t *testing.T) {
 			name: "CSIDriverSpec present with StorageCapacity false: should output false",
 			cr: func() csmv1.ContainerStorageModule {
 				res := csmForPowerScale()
-				res.Spec.Driver.CSIDriverSpec = &csmv1.CSIDriverSpec{StorageCapacity: false}
+				res.Spec.Driver.CSIDriverSpec = &csmv1.CSIDriverSpec{StorageCapacity: boolPtr(false)}
+				return res
+			}(),
+			expectedCapacity: "false",
+		},
+		{
+			name: "CSIDriverSpec present with StorageCapacity unset: should use default false",
+			cr: func() csmv1.ContainerStorageModule {
+				res := csmForPowerScale()
+				res.Spec.Driver.CSIDriverSpec = &csmv1.CSIDriverSpec{FSGroupPolicy: "File"}
 				return res
 			}(),
 			expectedCapacity: "false",
@@ -899,6 +909,39 @@ func TestModifyPowerScaleCRStorageCapacity(t *testing.T) {
 			yamlString := CsiStorageCapacityEnabled
 			result := ModifyPowerScaleCR(yamlString, tt.cr, "CSIDriverSpec")
 			assert.Equal(t, tt.expectedCapacity, result)
+		})
+	}
+}
+
+// TestPowerScaleNodeCSIPathBidirectionalPropagation verifies that the rendered PowerScale node DaemonSet
+// mounts csi-path into the driver container with Bidirectional propagation for every driver version
+// that stages volumes (STAGE_UNSTAGE_VOLUME, 2.18.0 and later). Without it the NFS staging mount made by
+// NodeStageVolume exists only in the driver container's mount namespace and is lost on driver restart.
+func TestPowerScaleNodeCSIPathBidirectionalPropagation(t *testing.T) {
+	for _, version := range []string{"v2.18.0", "v2.18.1", "v2.19.0"} {
+		t.Run(version, func(t *testing.T) {
+			buf, err := os.ReadFile(fmt.Sprintf("../../operatorconfig/driverconfig/powerscale/%s/node.yaml", version))
+			assert.NoError(t, err)
+
+			rendered := operatorutils.ModifyCommonCR(string(buf), csmForPowerScale())
+			driverYAML, err := operatorutils.GetDriverYaml(rendered, "DaemonSet")
+			assert.NoError(t, err)
+			node, ok := driverYAML.(operatorutils.NodeYAML)
+			assert.True(t, ok)
+
+			propagation := map[string]corev1.MountPropagationMode{}
+			for _, c := range node.DaemonSetApplyConfig.Spec.Template.Spec.Containers {
+				if c.Name == nil || *c.Name != "driver" {
+					continue
+				}
+				for _, vm := range c.VolumeMounts {
+					if vm.Name != nil && vm.MountPropagation != nil {
+						propagation[*vm.Name] = *vm.MountPropagation
+					}
+				}
+			}
+			assert.Equal(t, corev1.MountPropagationBidirectional, propagation["csi-path"])
+			assert.Equal(t, corev1.MountPropagationBidirectional, propagation["pods-path"])
 		})
 	}
 }

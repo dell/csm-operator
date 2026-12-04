@@ -1,0 +1,171 @@
+# Copyright © 2026 Dell Inc. or its subsidiaries. All Rights Reserved.
+#
+# Authorization-boundary ValidatingAdmissionPolicy (vanilla Kubernetes base).
+#
+# Purpose: creating a ContainerStorageModule is a
+# cluster-admin-equivalent operation — the operator provisions a privileged, host-root
+# node DaemonSet and cluster-scoped ClusterRole/ClusterRoleBindings bound to driver
+# ServiceAccounts. This policy denies CR create/update unless the requester is itself
+# authorized for the amplified rights the operator would confer, restoring Kubernetes
+# RBAC escalation-prevention.
+#
+# DELIVERY: cluster-admin prerequisite, applied manually (including OLM installs).
+# Before applying, replace <OPERATOR_NAMESPACE> and <OPERATOR_SA_NAME> with the namespace
+# and ServiceAccount the Dell CSM Operator runs as (defaults: dell-csm-operator and
+# dell-csm-operator-manager-service-account). `make static-policy` does this; see README.md.
+#
+# On OpenShift, ALSO apply policy-ocp.yaml, which adds the privileged-SCC `use` check.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: csm-authorization-boundary.storage.dell.com
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: ["storage.dell.com"]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["containerstoragemodules"]  # NOT containerstoragemodules/status
+  matchConditions:
+    # Exclude the operator's own ServiceAccount so its finalizer/status updates are not
+    # blocked (the operator holds create on clusterrolebindings but not bind/escalate,
+    # so it would otherwise fail these checks and deadlock CR deletion).
+    - name: exclude-operator-sa
+      expression: "request.userInfo.username != 'system:serviceaccount:<OPERATOR_NAMESPACE>:<OPERATOR_SA_NAME>'"
+    # Evaluate on CREATE, a spec change, or a change to any operator-managed storage.dell.com/*
+    # annotation. Status and other metadata-only updates are skipped. The annotation clause is
+    # required because the operator turns some of them (PreUpgradeSnapshot, with
+    # UpgradeRollbackEligible) into a spec write that its own, excluded, ServiceAccount performs.
+    - name: create-or-spec-change
+      expression: >-
+        request.operation == 'CREATE' || (oldObject != null && (oldObject.spec !=
+        object.spec || (has(object.metadata.annotations) && object.metadata.annotations.exists(k,
+        k.startsWith('storage.dell.com/') && !(has(oldObject.metadata.annotations)
+        && k in oldObject.metadata.annotations && oldObject.metadata.annotations[k]
+        == object.metadata.annotations[k]))) || (has(oldObject.metadata.annotations)
+        && oldObject.metadata.annotations.exists(k, k.startsWith('storage.dell.com/')
+        && !(has(object.metadata.annotations) && k in object.metadata.annotations)))))
+  variables:
+    # The driver the CR asks for. The checks below that depend on it are ADDITIONS to the three
+    # unconditional checks: they never replace them. An unknown value matches none of them, which is
+    # safe because the operator rejects an unsupported csiDriverType in its prechecks and deploys nothing.
+    - name: drv
+      expression: "has(object.spec.driver) && has(object.spec.driver.csiDriverType)
+        ? string(object.spec.driver.csiDriverType) : ''"
+    # Module-conditioned checks. A CR that sets no spec.driver (the authorization proxy server) has drv == ''
+    # and so none of the driver checks above apply to it, yet the operator still binds cluster-scoped RBAC
+    # for the module (operatorconfig/moduleconfig/authorization/*, shared cert-manager config).
+    # authSrv:  the authorization proxy server module is enabled.
+    # certMgr:  the shared cert-manager ClusterRoles are provisioned: by the proxy server module, or by any CR
+    #           (including one with a driver) that enables the observability cert-manager component.
+    # Fail closed: an absent `enabled` counts as enabled, so a malformed CR is checked, never skipped.
+    - name: authSrv
+      expression: "has(object.spec.modules) && object.spec.modules.exists(m, has(m.name)
+        && m.name == 'authorization-proxy-server' && (!has(m.enabled) || m.enabled))"
+    - name: certMgr
+      expression: "variables.authSrv || (has(object.spec.modules) && object.spec.modules.exists(m,
+        has(m.name) && m.name == 'observability' && (!has(m.enabled) || m.enabled)
+        && has(m.components) && m.components.exists(c, has(c.name) && c.name == 'cert-manager'
+        && (!has(c.enabled) || c.enabled))))"
+  validations:
+    - expression: "authorizer.group('rbac.authorization.k8s.io').resource('clusterrolebindings').check('create').allowed()"
+      message: "requester may not create ClusterRoleBindings; creating a ContainerStorageModule
+        provisions cluster-scoped RBAC (cluster-admin-equivalent operation)"
+    - expression: "authorizer.group('').resource('nodes').check('patch').allowed()"
+      message: "requester may not patch nodes; a ContainerStorageModule grants node
+        patch/update to driver ServiceAccounts"
+    - expression: "authorizer.group('').resource('persistentvolumes').check('create').allowed()"
+      message: "requester may not create persistentvolumes; a ContainerStorageModule
+        grants PV create/delete to driver ServiceAccounts"
+    # Rights the driver ClusterRoles grant beyond the three above (operatorconfig/driverconfig/*, the
+    # latest config version of each driver). A requester must hold what the CR confers.
+    # ONE authorizer check per expression, on purpose: the API server charges 350000 per check() and
+    # allows 1000000 per expression, so three checks in one expression fail at runtime with
+    # "actual cost limit exceeded" and deny EVERY requester, including fully authorized ones.
+    - expression: "!(variables.drv in ['powerflex', 'vxflexos', 'powermax', 'isilon',
+        'powerscale', 'powerstore', 'unity']) || authorizer.group('apiextensions.k8s.io').resource('customresourcedefinitions').check('create').allowed()"
+      message: "requester may not create CustomResourceDefinitions; the driver ServiceAccount
+        is granted it"
+    - expression: "!(variables.drv in ['powerflex', 'vxflexos', 'powermax', 'isilon',
+        'powerscale', 'powerstore', 'unity']) || authorizer.group('apiextensions.k8s.io').resource('customresourcedefinitions').check('delete').allowed()"
+      message: "requester may not delete CustomResourceDefinitions; the driver ServiceAccount
+        is granted it"
+    - expression: "!(variables.drv in ['powerflex', 'vxflexos', 'powermax', 'isilon',
+        'powerscale', 'powerstore']) || authorizer.group('').resource('namespaces').check('create').allowed()"
+      message: "requester may not create namespaces; the driver ServiceAccount is
+        granted it"
+    - expression: "!(variables.drv in ['powerflex', 'vxflexos']) || authorizer.group('').resource('configmaps').check('create').allowed()"
+      message: "requester may not create configmaps; the PowerFlex ServiceAccount
+        is granted it"
+    - expression: "!(variables.drv in ['powerflex', 'vxflexos']) || authorizer.group('').resource('configmaps').check('delete').allowed()"
+      message: "requester may not delete configmaps; the PowerFlex ServiceAccount
+        is granted it"
+    - expression: "!(variables.drv in ['powerflex', 'vxflexos']) || authorizer.group('').resource('configmaps').check('patch').allowed()"
+      message: "requester may not patch configmaps; the PowerFlex ServiceAccount is
+        granted it"
+    - expression: "variables.drv != 'cosi' || authorizer.group('').resource('secrets').check('create').allowed()"
+      message: "requester may not create secrets; the COSI ServiceAccount is granted
+        it"
+    - expression: "variables.drv != 'cosi' || authorizer.group('').resource('secrets').check('delete').allowed()"
+      message: "requester may not delete secrets; the COSI ServiceAccount is granted
+        it"
+    - expression: "variables.drv != 'cosi' || authorizer.group('').resource('secrets').check('update').allowed()"
+      message: "requester may not update secrets; the COSI ServiceAccount is granted
+        it"
+    # Rights the MODULE ClusterRoles grant (operatorconfig/moduleconfig/authorization/*, moduleconfig/common/cert-manager/*,
+    # latest config version). ONE authorizer check per expression, as above. These are representative verbs per
+    # resource, not every verb: the 10000000 per-policy cost budget (350000 per check) allows 28 checks in all and
+    # authzboundary_drift_test.go enforces it. The drift test fails when a module ClusterRole gains a write right on
+    # a resource that is neither checked here nor listed, with a reason, in reviewedWithoutCheck.
+    - expression: "!variables.certMgr || authorizer.group('').resource('secrets').check('get').allowed()"
+      message: "requester may not get secrets; the cert-manager ServiceAccounts provisioned
+        by the authorization or observability module are granted it"
+    - expression: "!variables.certMgr || authorizer.group('').resource('secrets').check('list').allowed()"
+      message: "requester may not list secrets; the cert-manager ServiceAccounts provisioned
+        by the authorization or observability module are granted it"
+    - expression: "!variables.certMgr || authorizer.group('').resource('secrets').check('create').allowed()"
+      message: "requester may not create secrets; the cert-manager ServiceAccounts
+        provisioned by the authorization or observability module are granted it"
+    - expression: "!variables.certMgr || authorizer.group('').resource('secrets').check('update').allowed()"
+      message: "requester may not update secrets; the cert-manager ServiceAccounts
+        provisioned by the authorization or observability module are granted it"
+    - expression: "!variables.certMgr || authorizer.group('').resource('pods').check('create').allowed()"
+      message: "requester may not create pods; the cert-manager ServiceAccounts provisioned
+        by the authorization or observability module are granted it"
+    - expression: "!variables.certMgr || authorizer.group('apiextensions.k8s.io').resource('customresourcedefinitions').check('update').allowed()"
+      message: "requester may not update customresourcedefinitions; the cert-manager
+        ServiceAccounts provisioned by the authorization or observability module are
+        granted it"
+    - expression: "!variables.certMgr || authorizer.group('admissionregistration.k8s.io').resource('validatingwebhookconfigurations').check('update').allowed()"
+      message: "requester may not update validatingwebhookconfigurations; the cert-manager
+        ServiceAccounts provisioned by the authorization or observability module are
+        granted it"
+    - expression: "!variables.certMgr || authorizer.group('admissionregistration.k8s.io').resource('mutatingwebhookconfigurations').check('update').allowed()"
+      message: "requester may not update mutatingwebhookconfigurations; the cert-manager
+        ServiceAccounts provisioned by the authorization or observability module are
+        granted it"
+    - expression: "!variables.certMgr || authorizer.group('apiregistration.k8s.io').resource('apiservices').check('update').allowed()"
+      message: "requester may not update apiservices; the cert-manager ServiceAccounts
+        provisioned by the authorization or observability module are granted it"
+    - expression: "!variables.certMgr || authorizer.group('certificates.k8s.io').resource('certificatesigningrequests').check('update').allowed()"
+      message: "requester may not update certificatesigningrequests; the cert-manager
+        ServiceAccounts provisioned by the authorization or observability module are
+        granted it"
+    - expression: "!variables.authSrv || authorizer.group('').resource('configmaps').check('create').allowed()"
+      message: "requester may not create configmaps; the authorization proxy server
+        module grants it to its ServiceAccounts"
+    - expression: "!variables.authSrv || authorizer.group('').resource('configmaps').check('update').allowed()"
+      message: "requester may not update configmaps; the authorization proxy server
+        module grants it to its ServiceAccounts"
+    - expression: "!variables.authSrv || authorizer.group('apps').resource('deployments').check('create').allowed()"
+      message: "requester may not create deployments; the authorization proxy server
+        module grants it to its ServiceAccounts"
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: csm-authorization-boundary-binding.storage.dell.com
+spec:
+  policyName: csm-authorization-boundary.storage.dell.com
+  validationActions: ["Deny"]

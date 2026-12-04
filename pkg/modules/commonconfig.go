@@ -57,13 +57,13 @@ const (
 	CertManagerWebhook = "<CERT_MANAGER_WEBHOOK_IMAGE>"
 
 	// CertManagerCaInjectorImage - image for cert-manager ca injector
-	CertManagerCaInjectorImage = "quay.io/jetstack/cert-manager-cainjector:v1.21.1"
+	CertManagerCaInjectorImage = "quay.io/jetstack/cert-manager-cainjector:v1.21.3"
 
 	// CertManagerControllerImage - image for cert-manager controller
-	CertManagerControllerImage = "quay.io/jetstack/cert-manager-controller:v1.21.1"
+	CertManagerControllerImage = "quay.io/jetstack/cert-manager-controller:v1.21.3"
 
 	// CertManagerWebhookImage - image for cert-manager webhook
-	CertManagerWebhookImage = "quay.io/jetstack/cert-manager-webhook:v1.21.1"
+	CertManagerWebhookImage = "quay.io/jetstack/cert-manager-webhook:v1.21.3"
 )
 
 // SupportedDriverParam -

@@ -15,15 +15,19 @@ package drivers
 import (
 	"context"
 	"fmt"
+	"os"
 	"testing"
 
 	csmv1 "github.com/dell/csm-operator/api/v1"
 	"github.com/dell/csm-operator/pkg/constants"
+	operatorutils "github.com/dell/csm-operator/pkg/operatorutils"
+	"github.com/dell/csm-operator/pkg/version"
 	shared "github.com/dell/csm-operator/tests/sharedutil"
 	"github.com/dell/csm-operator/tests/sharedutil/crclient"
 	"github.com/stretchr/testify/assert"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	acorev1 "k8s.io/client-go/applyconfigurations/core/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 )
@@ -189,6 +193,60 @@ var (
 			sec:        powerStoreSecret,
 			fileType:   "Node",
 			expected:   "false",
+		},
+		{
+			name:       "zone topology key custom value for Node",
+			yamlString: CsiPowerstoreZoneTopologyKey,
+			csm:        csmForPowerStoreZoneTopologyKey("topology.example.com/zone"),
+			ct:         powerStoreClient,
+			sec:        powerStoreSecret,
+			fileType:   "Node",
+			expected:   "topology.example.com/zone",
+		},
+		{
+			name:       "zone topology key custom value for Controller",
+			yamlString: CsiPowerstoreZoneTopologyKey,
+			csm:        csmForPowerStoreZoneTopologyKey("topology.example.com/zone"),
+			ct:         powerStoreClient,
+			sec:        powerStoreSecret,
+			fileType:   "Controller",
+			expected:   "topology.example.com/zone",
+		},
+		{
+			name:       "zone topology key default when not set",
+			yamlString: CsiPowerstoreZoneTopologyKey,
+			csm:        csmForPowerStore(),
+			ct:         powerStoreClient,
+			sec:        powerStoreSecret,
+			fileType:   "Node",
+			expected:   "topology.kubernetes.io/zone",
+		},
+		{
+			name:       "capacity poll interval custom value for Controller",
+			yamlString: CsiCapacityPollInterval,
+			csm:        csmForPowerStoreCapacityPollInterval("2m"),
+			ct:         powerStoreClient,
+			sec:        powerStoreSecret,
+			fileType:   "Controller",
+			expected:   "2m",
+		},
+		{
+			name:       "capacity poll interval custom value for Node",
+			yamlString: CsiCapacityPollInterval,
+			csm:        csmForPowerStoreCapacityPollInterval("2m"),
+			ct:         powerStoreClient,
+			sec:        powerStoreSecret,
+			fileType:   "Node",
+			expected:   "2m",
+		},
+		{
+			name:       "capacity poll interval default 5m when not set",
+			yamlString: CsiCapacityPollInterval,
+			csm:        csmForPowerStore(),
+			ct:         powerStoreClient,
+			sec:        powerStoreSecret,
+			fileType:   "Controller",
+			expected:   "5m",
 		},
 	}
 )
@@ -438,7 +496,7 @@ func csmForPowerStoreMetricsTLS() csmv1.ContainerStorageModule {
 func csmForPowerStoreWithStorageCapacity() csmv1.ContainerStorageModule {
 	cr := csmForPowerStore()
 	cr.Spec.Driver.CSIDriverSpec = &csmv1.CSIDriverSpec{
-		StorageCapacity: true,
+		StorageCapacity: boolPtr(true),
 	}
 	return cr
 }
@@ -446,7 +504,7 @@ func csmForPowerStoreWithStorageCapacity() csmv1.ContainerStorageModule {
 func csmForPowerStoreWithStorageCapacityDisabled() csmv1.ContainerStorageModule {
 	cr := csmForPowerStore()
 	cr.Spec.Driver.CSIDriverSpec = &csmv1.CSIDriverSpec{
-		StorageCapacity: false,
+		StorageCapacity: boolPtr(false),
 	}
 	return cr
 }
@@ -485,4 +543,127 @@ func csmForPowerStoreNfsAutoSelect(value string) csmv1.ContainerStorageModule {
 	}
 	cr.Spec.Driver.Controller.Envs = append(cr.Spec.Driver.Controller.Envs, nfsAutoSelectEnv)
 	return cr
+}
+
+func csmForPowerStoreZoneTopologyKey(value string) csmv1.ContainerStorageModule {
+	cr := csmForPowerStore()
+	zoneTopologyKeyEnv := corev1.EnvVar{Name: "X_CSI_POWERSTORE_ZONE_TOPOLOGY_KEY", Value: value}
+	if cr.Spec.Driver.Node == nil {
+		cr.Spec.Driver.Node = &csmv1.ContainerTemplate{}
+	}
+	cr.Spec.Driver.Node.Envs = append(cr.Spec.Driver.Node.Envs, zoneTopologyKeyEnv)
+	if cr.Spec.Driver.Controller == nil {
+		cr.Spec.Driver.Controller = &csmv1.ContainerTemplate{}
+	}
+	cr.Spec.Driver.Controller.Envs = append(cr.Spec.Driver.Controller.Envs, zoneTopologyKeyEnv)
+	return cr
+}
+
+func csmForPowerStoreCapacityPollInterval(value string) csmv1.ContainerStorageModule {
+	cr := csmForPowerStore()
+	capacityPollIntervalEnv := corev1.EnvVar{Name: "X_CSI_CAPACITY_POLL_INTERVAL", Value: value}
+	if cr.Spec.Driver.Node == nil {
+		cr.Spec.Driver.Node = &csmv1.ContainerTemplate{}
+	}
+	cr.Spec.Driver.Node.Envs = append(cr.Spec.Driver.Node.Envs, capacityPollIntervalEnv)
+	if cr.Spec.Driver.Controller == nil {
+		cr.Spec.Driver.Controller = &csmv1.ContainerTemplate{}
+	}
+	cr.Spec.Driver.Controller.Envs = append(cr.Spec.Driver.Controller.Envs, capacityPollIntervalEnv)
+	return cr
+}
+
+func powerStoreConfigSecretName(volumes []acorev1.VolumeApplyConfiguration) string {
+	for _, v := range volumes {
+		if v.Name != nil && *v.Name == PowerStoreConfigVolumeMount && v.Secret != nil && v.Secret.SecretName != nil {
+			return *v.Secret.SecretName
+		}
+	}
+	return ""
+}
+
+func TestPowerStoreCustomAuthSecret(t *testing.T) {
+	ctx := context.Background()
+	tests := []struct {
+		name       string
+		authSecret string
+		expected   string
+	}{
+		{"custom authSecret is applied", "pst-secret-custom", "pst-secret-custom"},
+		{"default secret name when authSecret unset", "", "csm-config"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cr := csmForPowerStore()
+			cr.Spec.Driver.AuthSecret = tt.authSecret
+
+			controller, err := GetController(ctx, cr, config, csmv1.PowerStore, operatorutils.VersionSpec{})
+			assert.NoError(t, err)
+			assert.Equal(t, tt.expected, powerStoreConfigSecretName(controller.Deployment.Spec.Template.Spec.Volumes))
+
+			node, err := GetNode(ctx, cr, config, csmv1.PowerStore, "node.yaml", crclient.NewFakeClientNoInjector(map[shared.StorageKey]runtime.Object{}), operatorutils.VersionSpec{})
+			assert.NoError(t, err)
+			assert.Equal(t, tt.expected, powerStoreConfigSecretName(node.DaemonSetApplyConfig.Spec.Template.Spec.Volumes))
+		})
+	}
+}
+
+func TestPowerStoreSidecarImagesPinnedForOlderVersion(t *testing.T) {
+	ctx := context.Background()
+	const operatorProvisioner = "registry.k8s.io/sig-storage/csi-provisioner:operator-wide"
+	const operatorRegistrar = "registry.k8s.io/sig-storage/csi-node-driver-registrar:operator-wide"
+	const oldVersion = "v2.17.0"
+
+	cfg := configForVersionChecks
+	cfg.K8sVersion.Images.Provisioner = operatorProvisioner
+	cfg.K8sVersion.Images.Registrar = operatorRegistrar
+
+	info, err := version.Load(cfg.ConfigDirectory + "/common/csm-releases.yaml")
+	assert.NoError(t, err)
+	latestVersion := info.ConfigVersionAtIndex(string(csmv1.PowerStore), 0)
+	assert.NotEmpty(t, latestVersion)
+	if _, statErr := os.Stat(fmt.Sprintf("%s/driverconfig/powerstore/%s/controller.yaml", cfg.ConfigDirectory, oldVersion)); statErr != nil {
+		t.Skipf("template for %s no longer shipped", oldVersion)
+	}
+	assert.NotEqual(t, oldVersion, latestVersion)
+
+	imageOf := func(containers []acorev1.ContainerApplyConfiguration, name string) string {
+		for _, c := range containers {
+			if c.Name != nil && *c.Name == name && c.Image != nil {
+				return *c.Image
+			}
+		}
+		return ""
+	}
+	nodeClient := func() client.Client { return crclient.NewFakeClientNoInjector(map[shared.StorageKey]runtime.Object{}) }
+
+	t.Run("older version keeps sidecar images pinned in its template", func(t *testing.T) {
+		cr := csmForPowerStore()
+		cr.Spec.Driver.ConfigVersion = oldVersion
+
+		controller, err := GetController(ctx, cr, cfg, csmv1.PowerStore, operatorutils.VersionSpec{})
+		assert.NoError(t, err)
+		got := imageOf(controller.Deployment.Spec.Template.Spec.Containers, "provisioner")
+		assert.NotEmpty(t, got)
+		assert.NotEqual(t, operatorProvisioner, got)
+
+		node, err := GetNode(ctx, cr, cfg, csmv1.PowerStore, "node.yaml", nodeClient(), operatorutils.VersionSpec{})
+		assert.NoError(t, err)
+		got = imageOf(node.DaemonSetApplyConfig.Spec.Template.Spec.Containers, "registrar")
+		assert.NotEmpty(t, got)
+		assert.NotEqual(t, operatorRegistrar, got)
+	})
+
+	t.Run("latest version uses operator-wide sidecar images", func(t *testing.T) {
+		cr := csmForPowerStore()
+		cr.Spec.Driver.ConfigVersion = latestVersion
+
+		controller, err := GetController(ctx, cr, cfg, csmv1.PowerStore, operatorutils.VersionSpec{})
+		assert.NoError(t, err)
+		assert.Equal(t, operatorProvisioner, imageOf(controller.Deployment.Spec.Template.Spec.Containers, "provisioner"))
+
+		node, err := GetNode(ctx, cr, cfg, csmv1.PowerStore, "node.yaml", nodeClient(), operatorutils.VersionSpec{})
+		assert.NoError(t, err)
+		assert.Equal(t, operatorRegistrar, imageOf(node.DaemonSetApplyConfig.Spec.Template.Spec.Containers, "registrar"))
+	})
 }

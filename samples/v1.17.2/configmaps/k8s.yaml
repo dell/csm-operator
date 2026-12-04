@@ -15,6 +15,7 @@ apiVersion: v1
 kind: ConfigMap
 metadata:
   name: csm-images
+  # Update the namespace below to point to the namespace where Dell CSM operator is installed before applying. dell-csm-operator is the default namespace where Dell CSM operator is typically installed.
   namespace: dell-csm-operator
 data:
   versions.yaml: |-
@@ -57,15 +58,3 @@ data:
         opa-kube-mgmt: docker.io/openpolicyagent/kube-mgmt:9.2.1
         authorization-controller: quay.io/dell/container-storage-modules/csm-authorization-controller:v2.5.0
         redis: redis:8.4.0-alpine
-    - version: v1.16.0
-      images:
-        powerstore: quay.io/dell/container-storage-modules/csi-powerstore:v2.16.0
-        powerflex: quay.io/dell/container-storage-modules/csi-vxflexos:v2.16.0
-        isilon: quay.io/dell/container-storage-modules/csi-isilon:v2.16.0
-        # Add the remaining images
-    - version: v1.15.0
-      images:
-        powerstore: quay.io/dell/container-storage-modules/csi-powerstore:v2.15.0
-        powerflex: quay.io/dell/container-storage-modules/csi-vxflexos:v2.15.0
-        isilon: quay.io/dell/container-storage-modules/csi-isilon:v2.15.0
-        # Add the remaining images

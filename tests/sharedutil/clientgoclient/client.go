@@ -1,4 +1,4 @@
-//  Copyright © 2022-2025 Dell Inc. or its subsidiaries. All Rights Reserved.
+//  Copyright © 2022-2026 Dell Inc. or its subsidiaries. All Rights Reserved.
 //
 //  Licensed under the Apache License, Version 2.0 (the "License");
 //  you may not use this file except in compliance with the License.
@@ -46,6 +46,7 @@ import (
 	flowcontrolv1beta1 "k8s.io/client-go/kubernetes/typed/flowcontrol/v1beta1"
 	flowcontrolv1beta2 "k8s.io/client-go/kubernetes/typed/flowcontrol/v1beta2"
 	flowcontrolv1beta3 "k8s.io/client-go/kubernetes/typed/flowcontrol/v1beta3"
+	lifecyclev1alpha1 "k8s.io/client-go/kubernetes/typed/lifecycle/v1alpha1"
 	networkingv1 "k8s.io/client-go/kubernetes/typed/networking/v1"
 	networkingv1beta1 "k8s.io/client-go/kubernetes/typed/networking/v1beta1"
 	nodev1 "k8s.io/client-go/kubernetes/typed/node/v1"
@@ -61,11 +62,12 @@ import (
 	resourceV1beta1 "k8s.io/client-go/kubernetes/typed/resource/v1beta1"
 	resourceV1beta2 "k8s.io/client-go/kubernetes/typed/resource/v1beta2"
 	schedulingv1 "k8s.io/client-go/kubernetes/typed/scheduling/v1"
-	schedulingv1alpha2 "k8s.io/client-go/kubernetes/typed/scheduling/v1alpha2"
+	schedulingv1alpha3 "k8s.io/client-go/kubernetes/typed/scheduling/v1alpha3"
 	schedulingv1beta1 "k8s.io/client-go/kubernetes/typed/scheduling/v1beta1"
 	storagev1 "k8s.io/client-go/kubernetes/typed/storage/v1"
 	storagev1alpha1 "k8s.io/client-go/kubernetes/typed/storage/v1alpha1"
 	storagev1beta1 "k8s.io/client-go/kubernetes/typed/storage/v1beta1"
+	storagemigrationv1 "k8s.io/client-go/kubernetes/typed/storagemigration/v1"
 	storagemigrationv1beta1 "k8s.io/client-go/kubernetes/typed/storagemigration/v1beta1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
@@ -246,6 +248,11 @@ func (c *K8sClient) FlowcontrolV1beta1() flowcontrolv1beta1.FlowcontrolV1beta1In
 	panic("implement me")
 }
 
+// LifecycleV1alpha1 retrieves the LifecycleV1alpha1Client
+func (c *K8sClient) LifecycleV1alpha1() lifecyclev1alpha1.LifecycleV1alpha1Interface {
+	panic("implement me")
+}
+
 // NetworkingV1 retrieves the NetworkingV1Client
 func (c *K8sClient) NetworkingV1() networkingv1.NetworkingV1Interface {
 	panic("implement me")
@@ -296,13 +303,13 @@ func (c *K8sClient) RbacV1alpha1() rbacv1alpha1.RbacV1alpha1Interface {
 	panic("implement me")
 }
 
-// SchedulingV1beta1 retrieves the SchedulingV1beta1Client
-func (c *K8sClient) SchedulingV1beta1() schedulingv1beta1.SchedulingV1beta1Interface {
+// SchedulingV1alpha3 retrieves the SchedulingV1alpha3Client
+func (c *K8sClient) SchedulingV1alpha3() schedulingv1alpha3.SchedulingV1alpha3Interface {
 	panic("implement me")
 }
 
-// SchedulingV1alpha2 retrieves the SchedulingV1alpha2Client
-func (c *K8sClient) SchedulingV1alpha2() schedulingv1alpha2.SchedulingV1alpha2Interface {
+// SchedulingV1beta1 retrieves the SchedulingV1beta1Client
+func (c *K8sClient) SchedulingV1beta1() schedulingv1beta1.SchedulingV1beta1Interface {
 	panic("implement me")
 }
 
@@ -346,8 +353,13 @@ func (c *K8sClient) StorageV1beta1() storagev1beta1.StorageV1beta1Interface {
 	panic("implement me")
 }
 
-// Discovery retrieves DiscoveryInterface
-func (c *K8sClient) Discovery() discovery.DiscoveryInterface {
+// Discovery retrieves DiscoveryInterfaces
+func (c *K8sClient) Discovery() discovery.DiscoveryInterfaces {
+	panic("implement me")
+}
+
+// StoragemigrationV1 implements kubernetes.Interface
+func (c *K8sClient) StoragemigrationV1() storagemigrationv1.StoragemigrationV1Interface {
 	panic("implement me")
 }
 

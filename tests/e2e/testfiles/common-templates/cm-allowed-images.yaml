@@ -15,7 +15,8 @@
 # This ConfigMap controls which container image registries are permitted
 # in ContainerStorageModule CRs. The operator validates all user-supplied
 # image overrides (spec.driver.common.image, sideCars[*].image,
-# initContainers[*].image, modules[*].components[*].image) and
+# initContainers[*].image, modules[*].components[*].image, and the
+# authorization-proxy-server image fields such as roleService) and
 # spec.customRegistry against this list during PreChecks, before any
 # privileged workload (DaemonSet, ClusterRoleBinding) is created.
 #
@@ -23,18 +24,18 @@
 # allowlist that covers Dell and official CSI sidecar registries.
 #
 # To add a private registry (e.g., for air-gapped deployments), add it
-# to the allowedRegistries list below and apply this ConfigMap to the
-# operator namespace (dell-csm-operator):
+# to the allowedRegistries list below and update the namespace before applying:
 #
-#   kubectl apply -f csm-image-allowlist.yaml -n dell-csm-operator
+#   kubectl apply -f csm-image-allowlist.yaml
 #
 apiVersion: v1
 kind: ConfigMap
 metadata:
   name: csm-image-allowlist
+  # Update the namespace below to point to the namespace where Dell CSM operator is installed before applying. dell-csm-operator is the default namespace where Dell CSM operator is typically installed.
   namespace: dell-csm-operator
 data:
-  allowlist.yaml: |
+  allowlist.yaml: |-
     allowedRegistries:
       # Dell CSM images
       - "quay.io/dell"
@@ -52,6 +53,7 @@ data:
       - "docker.io/rediscommander"
       # Redis
       - "docker.io/library/redis"
+      - "docker.io/redis"
       # nginx
       - "quay.io/nginx"
       # COSI sidecar

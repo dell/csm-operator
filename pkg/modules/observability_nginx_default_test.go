@@ -21,6 +21,8 @@ package modules
 
 import (
 	"context"
+	"regexp"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -31,9 +33,11 @@ import (
 )
 
 // nginx-unprivileged 1.31.8 (Debian trixie) ships libbrotli1 1.1.0-2+deb13u1,
-// the Debian fix for CVE-2026-111497. The default is pinned by digest so the
-// fixed build cannot be silently replaced by a retag.
-const brotliFixedNginxProxyImage = "quay.io/nginx/nginx-unprivileged:1.31.8"
+// the Debian fix for CVE-2026-111497. The default must never be older than that
+// build; newer patch releases are expected as the image is kept up to date.
+const brotliFixedNginxProxyMinVersion = "1.31.8"
+
+var nginxProxyImageTag = regexp.MustCompile(`^quay\.io/nginx/nginx-unprivileged:(\d+\.\d+\.\d+)$`)
 
 func TestGetOtelCollector_DefaultNginxProxyImageIsBrotliFixedAndPinned(t *testing.T) {
 	cr, err := getCustomResource("./testdata/cr_powerscale_observability.yaml")
@@ -56,7 +60,12 @@ func TestGetOtelCollector_DefaultNginxProxyImageIsBrotliFixedAndPinned(t *testin
 	yaml, err := getOtelCollector(context.Background(), operatorConfig, cr, operatorutils.VersionSpec{})
 	require.NoError(t, err)
 
-	assert.Contains(t, yaml, "image: "+brotliFixedNginxProxyImage)
+	assert.Contains(t, yaml, "image: "+DefaultNginxProxyImage)
+	match := nginxProxyImageTag.FindStringSubmatch(strings.TrimSpace(DefaultNginxProxyImage))
+	require.Len(t, match, 2, "default nginx proxy image must be a pinned X.Y.Z tag: %s", DefaultNginxProxyImage)
+	atLeastFixed, err := operatorutils.MinVersionCheck(brotliFixedNginxProxyMinVersion, match[1])
+	require.NoError(t, err)
+	assert.True(t, atLeastFixed, "default nginx proxy image %s is older than the brotli-fixed %s", DefaultNginxProxyImage, brotliFixedNginxProxyMinVersion)
 	assert.NotContains(t, yaml, "nginx-unprivileged:1.27")
 	assert.NotContains(t, yaml, "nginx-unprivileged:1.30.4")
 }

@@ -1,5 +1,5 @@
 name: csi-addons
-image: quay.io/csiaddons/k8s-sidecar:v0.15.0
+image: quay.io/csiaddons/k8s-sidecar:v0.15.1
 imagePullPolicy: IfNotPresent
 args:
   - "--node-id=$(KUBE_NODE_NAME)"

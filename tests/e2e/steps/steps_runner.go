@@ -43,11 +43,13 @@ func StepRunnerInit(runner *Runner, ctrlClient client.Client, clientSet *kuberne
 		clientSet:  clientSet,
 	}
 	runner.addStep(`^Given an environment with k8s or openshift, and CSM operator installed$`, step.validateTestEnvironment)
+	runner.addStep(`^Given an OpenShift environment, and CSM operator installed$`, step.validateOpenShiftTestEnvironment)
 	runner.addStep(`^Given an environment with k8s or openshift, and CSM operator is not installed$`, step.validateKubernetesEnvironment)
 	runner.addStep(`^Install \[([^"]*)\]$`, step.installThirdPartyModule)
 	runner.addStep(`^Uninstall \[([^"]*)\]$`, step.uninstallThirdPartyModule)
 	runner.addStep(`^Apply custom resource \[(\d+)\]$`, step.applyCustomResource)
 	runner.addStep(`^Apply Authorization with Conjur custom resource \[(\d+)\]$`, step.applyAuthorizationConjur)
+	runner.addStep(`^Apply custom resource \[(\d+)\] is rejected with \[([^\]]*)\]$`, step.applyCustomResourceRejected)
 	runner.addStep(`^Validate \[(\d+)\] CSM has forceRemoveDriver set to true$`, step.validateForceRemoveDriverEnabled)
 	runner.addStep(`^Validate \[(\d+)\] CSM has forceRemoveDriver set to false$`, step.validateForceRemoveDriverDisabled)
 	runner.addStep(`^Upgrade from custom resource \[(\d+)\] to \[(\d+)\]$`, step.upgradeCustomResource)
@@ -55,8 +57,13 @@ func StepRunnerInit(runner *Runner, ctrlClient client.Client, clientSet *kuberne
 	runner.addStep(`^Validate deployment from CR \[(\d+)\] has argument \[([^"]*)\] in container \[([^"]*)\]$`, step.validateContainerArg)
 	runner.addStep(`^Validate deployment from CR \[(\d+)\] has image \[([^"]*)\] in container \[([^"]*)\]$`, step.validateDeploymentContainerImage)
 	runner.addStep(`^Validate deployment from CR \[(\d+)\] has image containing \[([^"]*)\] in container \[([^"]*)\]$`, step.validateDeploymentContainerImageContains)
+	runner.addStep(`^Validate deployment from CR \[(\d+)\] has resolved module image \[([^"]*)\] component \[([^"]*)\]$`, step.validateDeploymentResolvedModuleImage)
 	runner.addStep(`^Validate daemonset from CR \[(\d+)\] has image \[([^"]*)\] in container \[([^"]*)\]$`, step.validateDaemonSetContainerImage)
 	runner.addStep(`^Validate daemonset from CR \[(\d+)\] has image containing \[([^"]*)\] in container \[([^"]*)\]$`, step.validateDaemonSetContainerImageContains)
+	runner.addStep(`^Validate daemonset from CR \[(\d+)\] is not created$`, step.validateDaemonSetNotCreated)
+	runner.addStep(`^Validate custom resource \[(\d+)\] event contains \[(.*)\]$`, step.validateCustomResourceEventContains)
+	runner.addStep(`^Validate deployment \[([^"]*)\] from CR \[(\d+)\] is not created$`, step.validateDeploymentNotCreated)
+	runner.addStep(`^Validate daemonset from CR \[(\d+)\] has resolved module image \[([^"]*)\] component \[([^"]*)\]$`, step.validateDaemonSetResolvedModuleImage)
 	runner.addStep(`^Validate \[([^"]*)\] driver from CR \[(\d+)\] is installed$`, step.validateDriverInstalled)
 	runner.addStep(`^Validate \[([^"]*)\] driver spec from CR \[(\d+)\]$`, step.validateMinimalCSMDriverSpec)
 	runner.addStep(`^Validate \[([^"]*)\] driver from CR \[(\d+)\] is not installed$`, step.validateDriverNotInstalled)
@@ -101,12 +108,43 @@ func StepRunnerInit(runner *Runner, ctrlClient client.Client, clientSet *kuberne
 	// Authorization Proxy Server V2 additional steps
 	runner.addStep(`^Install Authorization CRDs \[(\d+)\]$`, step.createCustomResourceDefinition)
 	runner.addStep(`^Validate \[([^"]*)\] CRD for Authorization is installed$`, step.validateCustomResourceDefinition)
+	runner.addStep(`^Validate \[([^"]*)\] Storage status fields are populated$`, step.validateStorageStatusFields)
 	runner.addStep(`^Delete Authorization CRs for \[([^"]*)\]$`, step.deleteAuthorizationCRs)
 	// Rollback/Upgrade integration test steps
 	runner.addStep(`^Validate pre-upgrade snapshot exists on CR \[(\d+)\]$`, step.validatePreUpgradeSnapshot)
 	runner.addStep(`^Validate snapshot deleted on CR \[(\d+)\]$`, step.validateSnapshotDeleted)
 	runner.addStep(`^Validate rollback completed on CR \[(\d+)\]$`, step.validateRollbackCompleted)
 	runner.addStep(`^Validate rollback completed on CR \[(\d+)\] with version \[([^"]*)\]$`, step.validateRollbackCompletedWithVersion)
+	// Skip-upgrade steps
+	runner.addStep(`^Simulate upgrade from CSM \[([^"]*)\] with config version \[([^"]*)\] on CR \[(\d+)\]$`, step.simulateUpgradeFrom)
+	runner.addStep(`^Simulate auto-upgrade from CSM \[([^"]*)\] with config version \[([^"]*)\] on CR \[(\d+)\]$`, step.simulateAutoUpgradeFrom)
+	runner.addStep(`^Validate no pre-upgrade snapshot on CR \[(\d+)\]$`, step.validateNoPreUpgradeSnapshot)
+	runner.addStep(`^Reset simulated upgrade state on CR \[(\d+)\]$`, step.resetSimulatedUpgradeState)
+	runner.addStep(`^Validate skip upgrade completed on CR \[(\d+)\]$`, step.validateSkipUpgradeCompleted)
+	runner.addStep(`^Validate skip upgrade not possible on CR \[(\d+)\]$`, step.validateSkipUpgradeRejected)
+	runner.addStep(`^Validate skip upgrade was not rolled back on CR \[(\d+)\]$`, step.validateSkipUpgradeNotRolledBack)
+	runner.addStep(`^Validate event containing \[([^\]]*)\] on CR \[(\d+)\]$`, step.validateEventContaining)
+	runner.addStep(`^Validate no event containing \[([^"]*)\] on CR \[(\d+)\]$`, step.validateNoEventContaining)
+	// Authorization-boundary ValidatingAdmissionPolicy
+	runner.addStep(`^Install authorization-boundary policy$`, step.installAuthzBoundaryPolicy)
+	runner.addStep(`^Install authorization-boundary policy for OpenShift$`, step.installAuthzBoundaryPolicyOCP)
+	runner.addStep(`^Uninstall authorization-boundary policy$`, step.uninstallAuthzBoundaryPolicy)
+	runner.addStep(`^Create minimal-rights tenant \[([^"]*)\] in namespace \[([^"]*)\]$`, step.createMinimalRightsTenant)
+	runner.addStep(`^Delete minimal-rights tenant \[([^"]*)\] in namespace \[([^"]*)\]$`, step.deleteMinimalRightsTenant)
+	runner.addStep(`^Apply custom resource \[(\d+)\] as user \[([^"]*)\] is denied$`, step.applyCustomResourceAsUserDenied)
+	runner.addStep(`^Create required-rights tenant \[([^"]*)\] in namespace \[([^"]*)\]$`, step.createRequiredRightsTenant)
+	runner.addStep(`^Create partial-rights tenant \[([^"]*)\] in namespace \[([^"]*)\]$`, step.createPartialRightsTenant)
+	runner.addStep(`^Grant privileged SCC use to tenant \[([^"]*)\] in namespace \[([^"]*)\]$`, step.grantPrivilegedSCCToTenant)
+	runner.addStep(`^Delete required-rights tenant \[([^"]*)\] in namespace \[([^"]*)\]$`, step.deleteRightsTenant)
+	runner.addStep(`^Delete partial-rights tenant \[([^"]*)\] in namespace \[([^"]*)\]$`, step.deleteRightsTenant)
+	runner.addStep(`^Apply custom resource \[(\d+)\] as user \[([^"]*)\] is denied with message \[([^\]]*)\]$`, step.applyCustomResourceAsUserDeniedWithMessage)
+	runner.addStep(`^Patch custom resource \[(\d+)\] spec as user \[([^"]*)\] is denied$`, step.patchCustomResourceSpecAsUserDenied)
+	runner.addStep(`^Apply custom resource \[(\d+)\] as user \[([^"]*)\] is denied by the OpenShift policy$`, step.applyCustomResourceAsUserDeniedByOCPPolicy)
+	runner.addStep(`^Annotate custom resource \[(\d+)\] with \[([^\]]*)\] as user \[([^"]*)\] is denied by the OpenShift policy$`, step.annotateCustomResourceAsUserDeniedByOCPPolicy)
+	runner.addStep(`^Apply custom resource \[(\d+)\] as user \[([^"]*)\] succeeds$`, step.applyCustomResourceAsUserSucceeds)
+	runner.addStep(`^Annotate custom resource \[(\d+)\] with \[([^\]]*)\] as user \[([^"]*)\] is denied$`, step.annotateCustomResourceAsUserDenied)
+	runner.addStep(`^Annotate custom resource \[(\d+)\] with \[([^\]]*)\] as user \[([^"]*)\] succeeds$`, step.annotateCustomResourceAsUserSucceeds)
+	runner.addStep(`^Validate no ContainerStorageModule resources in namespace \[([^"]*)\]$`, step.validateNoCSMResources)
 	// Auto-upgrade steps
 	runner.addStep(`^Set upgrade policy to \[([^"]*)\] on CR \[(\d+)\]$`, step.setUpgradePolicy)
 	runner.addStep(`^Set upgrade policy to \[([^"]*)\] in CR spec \[(\d+)\]$`, step.setUpgradePolicyInSpec)
@@ -181,6 +219,9 @@ func StepRunnerInit(runner *Runner, ctrlClient client.Client, clientSet *kuberne
 	runner.addStep(`^Delete VolumeSnapshot \[([^"]*)\] in namespace \[([^"]*)\]$`, step.deleteVolumeSnapshot)
 	runner.addStep(`^Create VolumeSnapshotClass with template \[([^"]*)\]$`, step.createVolumeSnapshotClass)
 	runner.addStep(`^Delete VolumeSnapshotClass \[([^"]*)\]$`, step.deleteVolumeSnapshotClass)
+	runner.addStep(`^Run zone-aware snapshot workflow in namespace \[([^"]*)\] for zone \[([^"]*)\]$`, step.runZoneAwareSnapshotWorkflow)
+	runner.addStep(`^Run cross-zone restore rejection workflow in namespace \[([^"]*)\] for source zone \[([^"]*)\] target zone \[([^"]*)\]$`, step.runCrossZoneRestoreRejectionWorkflow)
+	runner.addStep(`^Run zone-aware snapshot deletion workflow in namespace \[([^"]*)\] for zone \[([^"]*)\]$`, step.runZoneAwareSnapshotDeletionWorkflow)
 	runner.addStep(`^Wait for pods to be deleted in namespace \[([^"]*)\]$`, step.waitForPodsDeleted)
 
 	// Resiliency metrics validation steps
@@ -383,6 +424,9 @@ func StepTimeout(stepName string) time.Duration {
 		"Run [",
 		"Configure authorization-proxy-server",
 		"Set operator failure grace period",
+		"snapshot workflow in namespace",
+		"restore rejection workflow in namespace",
+		"deletion workflow in namespace",
 	}
 	for _, p := range longPatterns {
 		if strings.Contains(stepName, p) {

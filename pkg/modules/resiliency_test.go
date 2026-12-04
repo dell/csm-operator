@@ -743,7 +743,7 @@ func TestModifyPodmon_ComponentOverridesImageAndPullPolicy(t *testing.T) {
 	ctx := context.Background()
 
 	matched := operatorutils.VersionSpec{
-		Version: "v1.16.0", // any non-empty to ensure branch executes
+		Version: "v1.19.0", // any non-empty to ensure branch executes
 		Images:  map[string]string{name: matchedImage},
 	}
 
@@ -958,7 +958,7 @@ func TestSetResiliencyArgs_SyntheticControllerMode_OverridesImageFromMatched(t *
 
 	// Matched spec with non-empty version and an image for container.Name → triggers modifyPodmon's matched path.
 	matched := operatorutils.VersionSpec{
-		Version: "v1.16.0",
+		Version: "v1.19.0",
 		Images: map[string]string{
 			name: "registry.example/podmon:override-controller",
 		},
@@ -1006,7 +1006,7 @@ func TestSetResiliencyArgs_SyntheticNodeMode_OverridesImageFromMatched(t *testin
 
 	// Matched spec with non-empty version and an image for container.Name → triggers modifyPodmon's matched path.
 	matched := operatorutils.VersionSpec{
-		Version: "v1.16.0",
+		Version: "v1.19.0",
 		Images: map[string]string{
 			name: "registry.example/podmon-node:override",
 		},
@@ -1047,7 +1047,7 @@ func TestSetResiliencyArgs_SyntheticUnsupportedMode_NoChange(t *testing.T) {
 
 	// Even if matched is provided, since mode is unsupported the function will early-return without modifying the container.
 	matched := operatorutils.VersionSpec{
-		Version: "v1.16.0",
+		Version: "v1.19.0",
 		Images: map[string]string{
 			name: "registry.example/podmon:override-should-not-apply",
 		},

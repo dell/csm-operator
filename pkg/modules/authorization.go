@@ -23,6 +23,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -36,7 +37,9 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	networking "k8s.io/api/networking/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
 	k8serrors "k8s.io/apimachinery/pkg/api/errors"
+	k8smeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -55,10 +58,6 @@ const (
 	AuthDeploymentManifest = "deployment.yaml"
 	// AuthIngressManifest -
 	AuthIngressManifest = "ingress.yaml"
-	// AuthCertManagerManifest -
-	AuthCertManagerManifest = "cert-manager.yaml"
-	// AuthNginxIngressManifest -
-	AuthNginxIngressManifest = "nginx-ingress-controller.yaml"
 	// AuthGatewayManifest - gateway API controller manifest for authorization module (v2.5.0+)
 	AuthGatewayManifest = "gateway-api-controller.yaml"
 	// AuthPolicyManifest -
@@ -83,13 +82,40 @@ const (
 	// AuthControllerReconcileInterval -
 	AuthControllerReconcileInterval = "<AUTHORIZATION_CONTROLLER_RECONCILE_INTERVAL>"
 
-	DefaultProxyServerImage    = "quay.io/dell/container-storage-modules/csm-authorization-proxy"
-	DefaultOpaImage            = "docker.io/openpolicyagent/opa:0.70.0"
+	// DefaultAuthorizationImage - the single, consolidated CSM Authorization image
+	// introduced in v2.7.0. The service that runs is selected at runtime via the
+	// SERVICE_MODE environment variable (controller, proxy, role, storage, tenant,
+	// or sidecar). Prior versions used a separate image per service.
+	DefaultAuthorizationImage = "quay.io/dell/container-storage-modules/csm-authorization"
+	// AuthConsolidatedImageMinVersion - the first authorization version that ships
+	// as a single consolidated image.
+	AuthConsolidatedImageMinVersion = "v2.7.0"
+	// AuthConsolidatedImageKey - the csm-images ConfigMap / VersionSpec key used
+	// by the single consolidated authorization image (v2.7.0+). All services and
+	// the sidecar resolve their image from this one key.
+	AuthConsolidatedImageKey = "csm-authorization"
+	// AuthNativePolicyEvaluatorMinVersion - the first authorization version whose
+	// proxy-server evaluates policies in-process instead of using the opa and
+	// kube-mgmt sidecars and the Rego policy ConfigMaps.
+	AuthNativePolicyEvaluatorMinVersion = "v2.7.0"
+	// AuthGRPCTLSMinVersion is the first authorization config version whose services use mutual TLS for gRPC
+	AuthGRPCTLSMinVersion = "v2.7.0"
+	// AuthGRPCTLSSecret is the cert-manager secret holding the gRPC mutual TLS material
+	AuthGRPCTLSSecret = "csm-grpc-tls" // #nosec G101
+	// AuthGRPCTLSVolume is the volume name of the gRPC mutual TLS secret
+	AuthGRPCTLSVolume = "grpc-tls"
+	// AuthGRPCTLSMountPath is where the gRPC mutual TLS secret is mounted
+	AuthGRPCTLSMountPath = "/etc/csm-authorization/grpc-tls"
+
+	DefaultProxyServerImage = "quay.io/dell/container-storage-modules/csm-authorization-proxy"
+	// DefaultOpaImage is only used by authorization versions before v2.7.0.
+	DefaultOpaImage = "docker.io/openpolicyagent/opa:0.70.0"
+	// DefaultOpaKubeMgmtImage is only used by authorization versions before v2.7.0.
 	DefaultOpaKubeMgmtImage    = "docker.io/openpolicyagent/kube-mgmt:11.0.14"
 	DefaultTenantServiceImage  = "quay.io/dell/container-storage-modules/csm-authorization-tenant"
 	DefaultRoleServiceImage    = "quay.io/dell/container-storage-modules/csm-authorization-role"
 	DefaultStorageServiceImage = "quay.io/dell/container-storage-modules/csm-authorization-storage"
-	DefaultRedisImage          = "redis:8.10.1-alpine"
+	DefaultRedisImage          = "redis:8.12.0-alpine"
 	DefaultControllerImage     = "quay.io/dell/container-storage-modules/csm-authorization-controller"
 
 	// AuthRedisName -
@@ -463,7 +489,7 @@ func getAuthApplyCR(ctx context.Context, cr csmv1.ContainerStorageModule, op ope
 	// but missing the proxy key) still falls through to Custom Registry.
 	matchedImageApplied := false
 	if matched.Version != "" {
-		proxyKey := "karavi-authorization-proxy"
+		proxyKey := authImageKey(authConfigVersion, "karavi-authorization-proxy")
 		if img := matched.Images[proxyKey]; img != "" {
 			container.Image = &img
 			matchedImageApplied = true
@@ -846,7 +872,16 @@ func getAuthorizationServerDeployment(ctx context.Context, op operatorutils.Oper
 			}
 
 			for key := range authProxyImages {
-				*authProxyImages[key] = getImageForKey(ctx, key, *authProxyImages[key], cr, matched)
+				*authProxyImages[key] = getImageForKey(ctx, authImageKey(auth.ConfigVersion, key), *authProxyImages[key], cr, matched)
+			}
+
+			// The images are substituted into YAML text. PreChecks already allowlists CR-supplied
+			// images; validate at the point of substitution too, so no caller or future code path
+			// can render an image string that is not a plain image reference.
+			for key, img := range authProxyImages {
+				if err := operatorutils.ValidateImageString(*img, "authorization "+key+" image"); err != nil {
+					return YamlString, fmt.Errorf("invalid image for YAML substitution: %w", err)
+				}
 			}
 
 			YamlString = strings.ReplaceAll(YamlString, AuthRoleServiceImage, *authProxyImages["role-service"])
@@ -1007,7 +1042,7 @@ func authorizationStorageServiceV2(ctx context.Context, isDeleting bool, cr csmv
 				defaultStorageImage = img
 			}
 			image = getDefaultAuthImage(component.StorageService, defaultStorageImage, matched)
-			image = getImageForKey(ctx, "storage-service", image, cr, matched)
+			image = getImageForKey(ctx, authImageKey(authModule.ConfigVersion, "storage-service"), image, cr, matched)
 			leaderElection = component.LeaderElection
 			otelCollector = component.OpenTelemetryCollectorAddress
 		case AuthRedisComponent:
@@ -1041,6 +1076,9 @@ func authorizationStorageServiceV2(ctx context.Context, isDeleting bool, cr csmv
 	// conversion to int32 is safe for a value up to 2147483647
 	// #nosec G115
 	deployment := getStorageServiceScaffold(cr.Name, cr.Namespace, image, int32(replicas), configSecretName)
+	if err := mountGRPCTLSIfSupported(&deployment, authModule.ConfigVersion); err != nil {
+		return err
+	}
 
 	// SecretProviderClasses is supported from config v2.3.0 (CSM 1.15) onwards
 	if storageCreds {
@@ -1394,6 +1432,10 @@ func applyDeleteAuthorizationProxyServerV2(ctx context.Context, isDeleting bool,
 	opaImage := ""
 	opaKubeMgmtImage := ""
 	configSecretName = defaultConfigSecretName
+	nativePolicyEvaluator, err := usesNativePolicyEvaluator(authModule.ConfigVersion)
+	if err != nil {
+		return err
+	}
 	for _, component := range authModule.Components {
 		switch component.Name {
 		case AuthProxyServerComponent:
@@ -1408,7 +1450,11 @@ func applyDeleteAuthorizationProxyServerV2(ctx context.Context, isDeleting bool,
 				defaultProxyImage = img
 			}
 			proxyImage = getDefaultAuthImage(component.ProxyService, defaultProxyImage, matched)
-			proxyImage = getImageForKey(ctx, "proxy-service", proxyImage, cr, matched)
+			proxyImage = getImageForKey(ctx, authImageKey(authModule.ConfigVersion, "proxy-service"), proxyImage, cr, matched)
+			if nativePolicyEvaluator {
+				// v2.7.0+ evaluates policies in-process; the opa sidecars are not deployed.
+				continue
+			}
 			// OPA images are not version-specific, use defaults
 			opaImage = getDefaultAuthImage(component.Opa, DefaultOpaImage, matched)
 			opaImage = getImageForKey(ctx, "opa", opaImage, cr, matched)
@@ -1429,6 +1475,9 @@ func applyDeleteAuthorizationProxyServerV2(ctx context.Context, isDeleting bool,
 	// #nosec G115
 	deployment := getProxyServerScaffold(cr.Name, sentinelName, cr.Namespace, proxyImage, opaImage, opaKubeMgmtImage, configSecretName, redisSecretName, redisPasswordKey, int32(replicas), redisReplicas)
 	applyAuthMetricsToProxyServerDeployment(&deployment, authModule)
+	if err := mountGRPCTLSIfSupported(&deployment, authModule.ConfigVersion); err != nil {
+		return err
+	}
 
 	if redisSecretProviderClassName != "" && redisSecretName != "" {
 		updateConjurAnnotations(deployment.Spec.Template.Annotations, redisConjurPaths(redisConjurUsernamePath, redisConjurPasswordPath)...)
@@ -1471,7 +1520,7 @@ func applyDeleteAuthorizationTenantServiceV2(ctx context.Context, isDeleting boo
 				defaultTenantImage = img
 			}
 			image = getDefaultAuthImage(component.TenantService, defaultTenantImage, matched)
-			image = getImageForKey(ctx, "tenant-service", image, cr, matched)
+			image = getImageForKey(ctx, authImageKey(authModule.ConfigVersion, "tenant-service"), image, cr, matched)
 			replicas = component.TenantServiceReplicas
 		case AuthRedisComponent:
 			sentinelName = component.Sentinel
@@ -1498,7 +1547,7 @@ func applyDeleteAuthorizationTenantServiceV2(ctx context.Context, isDeleting boo
 		mountSPCVolume(&deployment.Spec.Template.Spec, configSecretProviderClassName)
 	}
 
-	deploymentBytes, err := yaml.Marshal(&deployment)
+	deploymentBytes, err := marshalWithGRPCTLS(&deployment, authModule.ConfigVersion)
 	if err != nil {
 		return fmt.Errorf("marshalling tenant-service deployment: %w", err)
 	}
@@ -2092,77 +2141,6 @@ func GatewayController(ctx context.Context, isDeleting bool, op operatorutils.Op
 	return nil
 }
 
-// getNginxIngressController - configure nginx ingress controller with the specified namespace before installation
-func getNginxIngressController(ctx context.Context, op operatorutils.OperatorConfig, cr csmv1.ContainerStorageModule) (string, error) {
-	YamlString := ""
-
-	auth, err := getAuthorizationModule(cr)
-	if err != nil {
-		return YamlString, err
-	}
-
-	buf, err := readConfigFile(ctx, auth, cr, op, AuthNginxIngressManifest)
-	if err != nil {
-		return YamlString, err
-	}
-
-	YamlString = string(buf)
-	authNamespace := cr.Namespace
-	YamlString = strings.ReplaceAll(YamlString, AuthNamespace, authNamespace)
-	YamlString = strings.ReplaceAll(YamlString, CSMName, cr.Name)
-	YamlString = strings.ReplaceAll(YamlString, AuthCSMNameSpace, cr.Namespace)
-
-	return YamlString, nil
-}
-
-// NginxIngressController - apply/delete nginx ingress controller objects
-func NginxIngressController(ctx context.Context, isDeleting bool, op operatorutils.OperatorConfig, cr csmv1.ContainerStorageModule, ctrlClient crclient.Client) error {
-	YamlString, err := getNginxIngressController(ctx, op, cr)
-	if err != nil {
-		return err
-	}
-
-	err = applyOrDeleteObjects(ctx, ctrlClient, YamlString, isDeleting)
-	if err != nil {
-		return err
-	}
-
-	return nil
-}
-
-// NginxIngressControllerCleanup - delete old NGINX ingress controller objects during upgrade to Gateway API
-func NginxIngressControllerCleanup(ctx context.Context, op operatorutils.OperatorConfig, cr csmv1.ContainerStorageModule, ctrlClient crclient.Client) error {
-	// For v2.5.0+ upgrades, we need to use older version NGINX config to clean up old resources
-	// Support n-2 upgrades: try v2.4.0, v2.3.0, v2.2.0
-	previousVersions := []string{"v2.4.0", "v2.3.0", "v2.2.0"}
-
-	_, err := getAuthorizationModule(cr)
-	if err != nil {
-		// If authorization module not found, nothing to cleanup
-		return nil
-	}
-
-	// Try each previous version until we find one with NGINX config
-	for _, version := range previousVersions {
-		tempCR := cr.DeepCopy()
-		for i := range tempCR.Spec.Modules {
-			if tempCR.Spec.Modules[i].Name == csmv1.AuthorizationServer {
-				tempCR.Spec.Modules[i].ConfigVersion = version
-				break
-			}
-		}
-
-		YamlString, err := getNginxIngressController(ctx, op, *tempCR)
-		if err == nil {
-			// Found NGINX config, delete the resources
-			return applyOrDeleteObjects(ctx, ctrlClient, YamlString, true)
-		}
-	}
-
-	// No NGINX config found in any previous version, nothing to cleanup
-	return nil
-}
-
 // getPolicies - configure policies with the specified namespace before installation
 func getPolicies(ctx context.Context, op operatorutils.OperatorConfig, cr csmv1.ContainerStorageModule) (string, error) {
 	YamlString := ""
@@ -2184,7 +2162,79 @@ func getPolicies(ctx context.Context, op operatorutils.OperatorConfig, cr csmv1.
 	return YamlString, nil
 }
 
-// InstallPolicies - apply/delete authorization opa policy objects
+// legacyOpaPolicyConfigMaps are the Rego policy ConfigMaps synced into OPA by kube-mgmt
+// before authorization v2.7.0.
+var legacyOpaPolicyConfigMaps = []string{
+	"volumes-create",
+	"volumes-delete",
+	"volumes-map",
+	"volumes-unmap",
+	"powermax-volumes-create",
+	"sdc-approve",
+	"snapshot-create",
+	"powerstore-volumes-create",
+}
+
+// usesNativePolicyEvaluator returns true if the authorization config version evaluates
+// policies in-process (v2.7.0+) instead of using the opa and kube-mgmt sidecars.
+func usesNativePolicyEvaluator(configVersion string) (bool, error) {
+	ok, err := operatorutils.MinVersionCheck(AuthNativePolicyEvaluatorMinVersion, configVersion)
+	if err != nil {
+		return false, fmt.Errorf("checking authorization version %s: %w", configVersion, err)
+	}
+	return ok, nil
+}
+
+// usesGRPCTLS returns true if the authorization config version secures the gRPC links between
+// its services with mutual TLS (v2.7.0+).
+func usesGRPCTLS(configVersion string) (bool, error) {
+	ok, err := operatorutils.MinVersionCheck(AuthGRPCTLSMinVersion, configVersion)
+	if err != nil {
+		return false, fmt.Errorf("checking authorization version %s: %w", configVersion, err)
+	}
+	return ok, nil
+}
+
+// mountGRPCTLSIfSupported mounts the gRPC mutual TLS secret when the authorization config version uses it.
+func mountGRPCTLSIfSupported(deployment *appsv1.Deployment, configVersion string) error {
+	grpcTLS, err := usesGRPCTLS(configVersion)
+	if err != nil {
+		return err
+	}
+	if grpcTLS {
+		mountGRPCTLS(deployment)
+	}
+	return nil
+}
+
+// marshalWithGRPCTLS mounts the gRPC mutual TLS secret when supported and marshals the deployment.
+func marshalWithGRPCTLS(deployment *appsv1.Deployment, configVersion string) ([]byte, error) {
+	if err := mountGRPCTLSIfSupported(deployment, configVersion); err != nil {
+		return nil, err
+	}
+	return yaml.Marshal(deployment)
+}
+
+// mountGRPCTLS mounts the gRPC mutual TLS secret into the container named after the deployment.
+func mountGRPCTLS(deployment *appsv1.Deployment) {
+	podSpec := &deployment.Spec.Template.Spec
+	podSpec.Volumes = append(podSpec.Volumes, corev1.Volume{
+		Name:         AuthGRPCTLSVolume,
+		VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{SecretName: AuthGRPCTLSSecret}},
+	})
+	for i, c := range podSpec.Containers {
+		if c.Name == deployment.Name {
+			podSpec.Containers[i].VolumeMounts = append(c.VolumeMounts, corev1.VolumeMount{
+				Name:      AuthGRPCTLSVolume,
+				MountPath: AuthGRPCTLSMountPath,
+				ReadOnly:  true,
+			})
+		}
+	}
+}
+
+// InstallPolicies - apply/delete the authorization policy objects (the roles and redis ConfigMaps,
+// plus the Rego policy ConfigMaps for versions before v2.7.0)
 func InstallPolicies(ctx context.Context, isDeleting bool, op operatorutils.OperatorConfig, cr csmv1.ContainerStorageModule, ctrlClient crclient.Client) error {
 	YamlString, err := getPolicies(ctx, op, cr)
 	if err != nil {
@@ -2196,7 +2246,137 @@ func InstallPolicies(ctx context.Context, isDeleting bool, op operatorutils.Oper
 		return err
 	}
 
+	auth, err := getAuthorizationModule(cr)
+	if err != nil {
+		return err
+	}
+	native, err := usesNativePolicyEvaluator(auth.ConfigVersion)
+	if err != nil {
+		return err
+	}
+	if native {
+		return removeLegacyOpaResources(ctx, cr.Namespace, isDeleting, ctrlClient)
+	}
+
 	return nil
+}
+
+// opaPolicyLabel is the label kube-mgmt used to select the Rego policy ConfigMaps.
+const opaPolicyLabel = "openpolicyagent.org/policy"
+
+// proxyServerRolledOut returns true when the proxy-server Deployment has no pods left from
+// a previous revision. A missing Deployment counts as rolled out.
+func proxyServerRolledOut(ctx context.Context, namespace string, ctrlClient crclient.Client) (bool, error) {
+	deploy := &appsv1.Deployment{}
+	err := ctrlClient.Get(ctx, types.NamespacedName{Name: "proxy-server", Namespace: namespace}, deploy)
+	if k8serrors.IsNotFound(err) {
+		return true, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("getting proxy-server deployment: %w", err)
+	}
+	replicas := int32(1)
+	if deploy.Spec.Replicas != nil {
+		replicas = *deploy.Spec.Replicas
+	}
+	st := deploy.Status
+	return st.ObservedGeneration >= deploy.Generation &&
+		st.UpdatedReplicas == replicas && st.Replicas == replicas && st.AvailableReplicas == replicas, nil
+}
+
+// deleteLegacyObject deletes obj if it exists and owned reports that it was created by the
+// legacy OPA deployment, so that unrelated objects with the same name are left alone.
+func deleteLegacyObject(ctx context.Context, ctrlClient crclient.Client, obj crclient.Object, owned func() bool) error {
+	err := ctrlClient.Get(ctx, crclient.ObjectKeyFromObject(obj), obj)
+	if k8serrors.IsNotFound(err) || k8smeta.IsNoMatchError(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if !owned() {
+		return nil
+	}
+	if err := ctrlClient.Delete(ctx, obj); err != nil && !k8serrors.IsNotFound(err) {
+		return err
+	}
+	return nil
+}
+
+// removeLegacyOpaResources deletes the Rego policy ConfigMaps and the OPA/kube-mgmt RBAC objects
+// left behind by authorization versions before v2.7.0. Objects are only deleted when they match
+// what the legacy deployment created. Unless deleting, the cleanup waits until the proxy-server
+// Deployment has finished rolling out, because the old pods still depend on these objects.
+func removeLegacyOpaResources(ctx context.Context, namespace string, isDeleting bool, ctrlClient crclient.Client) error {
+	log := logger.GetLogger(ctx)
+
+	if !isDeleting {
+		ready, err := proxyServerRolledOut(ctx, namespace, ctrlClient)
+		if err != nil {
+			return err
+		}
+		if !ready {
+			log.Infow("Proxy-server rollout in progress; deferring removal of legacy OPA resources", "namespace", namespace)
+			return nil
+		}
+	}
+
+	type legacy struct {
+		obj   crclient.Object
+		owned func() bool
+	}
+	roleBinding := &rbacv1.RoleBinding{ObjectMeta: metav1.ObjectMeta{Name: "opa-configmap-modifier", Namespace: namespace}}
+	role := &rbacv1.Role{ObjectMeta: metav1.ObjectMeta{Name: "configmap-modifier", Namespace: namespace}}
+	items := []legacy{
+		{roleBinding, func() bool { return roleBinding.RoleRef.Name == "configmap-modifier" }},
+		{role, func() bool {
+			for _, r := range role.Rules {
+				if slices.Contains(r.Resources, "configmaps") {
+					return true
+				}
+			}
+			return false
+		}},
+	}
+	for _, name := range legacyOpaPolicyConfigMaps {
+		cm := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace}}
+		items = append(items, legacy{cm, func() bool { return cm.Labels[opaPolicyLabel] == "rego" }})
+	}
+
+	// The cluster-scoped opa-viewer binding (and its csm-auth-view role) are only removed
+	// when the binding belongs to this namespace, so another installation is not affected.
+	binding := &rbacv1.ClusterRoleBinding{}
+	err := ctrlClient.Get(ctx, types.NamespacedName{Name: "opa-viewer"}, binding)
+	switch {
+	case err == nil && clusterRoleBindingOnlyForNamespace(binding, namespace):
+		items = append(items,
+			legacy{&rbacv1.ClusterRoleBinding{ObjectMeta: metav1.ObjectMeta{Name: "opa-viewer"}}, func() bool { return true }},
+			legacy{&rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: "csm-auth-view"}}, func() bool { return true }},
+		)
+	case err != nil && !k8serrors.IsNotFound(err):
+		return fmt.Errorf("getting clusterrolebinding opa-viewer: %w", err)
+	}
+
+	for _, it := range items {
+		if err := deleteLegacyObject(ctx, ctrlClient, it.obj, it.owned); err != nil {
+			return fmt.Errorf("removing legacy opa resource %T %s: %w", it.obj, it.obj.GetName(), err)
+		}
+	}
+	return nil
+}
+
+// clusterRoleBindingOnlyForNamespace returns true if every subject of the binding is the
+// service account group of the given namespace.
+func clusterRoleBindingOnlyForNamespace(binding *rbacv1.ClusterRoleBinding, namespace string) bool {
+	if len(binding.Subjects) == 0 {
+		return false
+	}
+	for _, s := range binding.Subjects {
+		if s.Kind != rbacv1.GroupKind || s.Name != "system:serviceaccounts:"+namespace {
+			return false
+		}
+	}
+	return true
 }
 
 func getCerts(ctx context.Context, op operatorutils.OperatorConfig, cr csmv1.ContainerStorageModule) (bool, string, error) {
@@ -2959,6 +3139,29 @@ func getDefaultAuthImage(componentImage, defaultImage string, _ operatorutils.Ve
 	return componentImage
 }
 
+// isConsolidatedAuthVersion reports whether the given authorization config
+// version ships as a single consolidated image (v2.7.0+). An empty version
+// resolves to the latest installed version, which is consolidated.
+func isConsolidatedAuthVersion(configVersion string) bool {
+	if configVersion == "" {
+		return true
+	}
+	ok, err := operatorutils.MinVersionCheck(AuthConsolidatedImageMinVersion, configVersion)
+	return err == nil && ok
+}
+
+// authImageKey returns the csm-images ConfigMap key to use for a given
+// authorization service. For consolidated versions (v2.7.0+) every service and
+// the sidecar resolve to the single csm-authorization image; older versions use
+// the per-service key (proxy-service, role-service, karavi-authorization-proxy,
+// etc.).
+func authImageKey(configVersion, perServiceKey string) string {
+	if isConsolidatedAuthVersion(configVersion) {
+		return AuthConsolidatedImageKey
+	}
+	return perServiceKey
+}
+
 // getLatestAuthVersion returns the latest authorization version by scanning operatorconfig
 func getLatestAuthVersion(configDirectory string) (string, error) {
 	authConfigPath := fmt.Sprintf("%s/moduleconfig/%s", configDirectory, csmv1.Authorization)
@@ -3010,6 +3213,19 @@ func getVersionSpecificDefaultImages(configVersion string, configDirectory strin
 			return nil, fmt.Errorf("failed to determine latest authorization version: %w", err)
 		}
 		tag = latestVersion
+	}
+
+	// v2.7.0+ ships as a single consolidated image; every service resolves to the
+	// same image and selects its behavior at runtime via SERVICE_MODE.
+	if isConsolidatedAuthVersion(tag) {
+		singleImage := fmt.Sprintf("%s:%s", DefaultAuthorizationImage, tag)
+		return map[string]string{
+			"proxy-service":            singleImage,
+			"tenant-service":           singleImage,
+			"role-service":             singleImage,
+			"storage-service":          singleImage,
+			"authorization-controller": singleImage,
+		}, nil
 	}
 
 	return map[string]string{

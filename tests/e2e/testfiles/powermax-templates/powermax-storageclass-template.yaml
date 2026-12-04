@@ -8,6 +8,8 @@ parameters:
   SRP: "REPLACE_RESOURCE_POOL"
   SYMID: "REPLACE_SYSTEMID"
   ServiceLevel: "REPLACE_SERVICE_LEVEL"
+  # Optional: set this only when explicitly requesting XFS V4 on a V4-capable node
+  # xfsFormatVersion: "v4"
 provisioner: csi-powermax.dellemc.com
 reclaimPolicy: Delete
 volumeBindingMode: WaitForFirstConsumer
