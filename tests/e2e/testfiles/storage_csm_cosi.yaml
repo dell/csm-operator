@@ -4,7 +4,7 @@ metadata:
   name: cosi
   namespace: ${E2E_NS_COSI}
 spec:
-  version: v1.19.0
+  version: v1.19.1
   driver:
     csiDriverType: "cosi"
     replicas: 1

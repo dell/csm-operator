@@ -23,7 +23,7 @@ import (
 )
 
 const (
-	testTargetVersion = "v1.19.0"
+	testTargetVersion = "v1.19.1"
 	testTargetConfig  = "v2.19.0"
 	testSourceVersion = "v1.16.3"
 )
