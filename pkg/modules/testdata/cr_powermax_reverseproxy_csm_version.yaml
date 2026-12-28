@@ -16,7 +16,7 @@ metadata:
   name: test-powermax
   namespace: powermax
 spec:
-  version: v1.19.0
+  version: v1.19.1
   driver:
     csiDriverType: "powermax"
     # configVersion: v2.16.0

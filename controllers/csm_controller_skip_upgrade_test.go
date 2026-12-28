@@ -236,7 +236,7 @@ func (suite *CSMControllerTestSuite) retriedSkipUpgradeCR(marker, previouslyAppl
 func (suite *CSMControllerTestSuite) TestEvaluateUpgradeDecision_ResumesAcceptedSkipUpgradeAfterPartialSync() {
 	reconciler := suite.createReconciler()
 
-	csm := suite.retriedSkipUpgradeCR("false", "v1.19.0")
+	csm := suite.retriedSkipUpgradeCR("false", shared.CSMVersion)
 	decision, err := reconciler.evaluateUpgradeDecision(ctx, &csm, operatorConfig)
 	require.NoError(suite.T(), err)
 	assert.True(suite.T(), decision.Allowed)
@@ -252,7 +252,7 @@ func (suite *CSMControllerTestSuite) TestEvaluateUpgradeDecision_RetryWithoutSki
 	reconciler := suite.createReconciler()
 
 	for _, marker := range []string{"", "true"} {
-		csm := suite.retriedSkipUpgradeCR(marker, "v1.19.0")
+		csm := suite.retriedSkipUpgradeCR(marker, shared.CSMVersion)
 		decision, err := reconciler.evaluateUpgradeDecision(ctx, &csm, operatorConfig)
 		require.Error(suite.T(), err, "marker %q must not resume a skip upgrade", marker)
 		assert.False(suite.T(), decision.Allowed)

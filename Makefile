@@ -162,11 +162,11 @@ static-manifests: static-crd static-manager static-policy
 
 ##@ Samples
 
-CSM_VERSION ?= v1.19.0
+CSM_VERSION ?= v1.19.1
 
 .PHONY: samples
 samples: kustomize ## Pre-render bundle.yaml for a CSM release.
-	## Usage: make samples CSM_VERSION=v1.19.0
+	## Usage: make samples CSM_VERSION=v1.19.1
 	$(KUSTOMIZE) build samples/$(CSM_VERSION) > samples/$(CSM_VERSION)/bundle.yaml
 
 install: static-crd ## Install CRDs into the K8s cluster specified in ~/.kube/config.

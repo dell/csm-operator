@@ -252,7 +252,7 @@ func TestApplyNightlyOverlayPreservesNonProductAndSDCImages(t *testing.T) {
 }
 
 func TestApplyNightlyOverlayMapsConsolidatedAuthorizationImage(t *testing.T) {
-	entry := csmImageVersion{Version: "v1.19.0", Images: map[string]string{
+	entry := csmImageVersion{Version: "v1.19.1", Images: map[string]string{
 		"csm-authorization": "quay.io/dell/container-storage-modules/csm-authorization:v2.7.0",
 	}}
 	if err := applyNightlyOverlay(&entry); err != nil {
